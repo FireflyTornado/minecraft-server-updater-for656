@@ -34,7 +34,7 @@ if %ERRORLEVEL% neq 0 (
 echo [build] Packaging core JAR...
 REM Keep the launcher out of the self-updatable core, but include the default
 REM package UpdateAgent compatibility facade and all named-package classes.
-jar cf "%CORE_JAR%" UpdateAgent.class com
+jar cfe "%CORE_JAR%" com.zack88604.autoupdater.bootstrap.StandaloneUpdater UpdateAgent.class com
 if %ERRORLEVEL% neq 0 (
     echo [build] Core JAR packaging failed!
     exit /b 1

@@ -27,9 +27,11 @@ public final class ManifestKeyTrustBootstrap {
     private ManifestKeyTrustBootstrap() { }
 
     public static ManifestSignatureVerifier resolve(File gameDirectory, ServerClient serverClient,
-                                                    String configuredKey, String configuredKeyId)
+                                                    String configuredKey, String configuredKeyId,
+                                                    boolean migrateLegacyConfiguration)
             throws IOException {
-        ManifestSignatureVerifier localVerifier = resolveOfflineOrNull(gameDirectory, configuredKey, configuredKeyId);
+        ManifestSignatureVerifier localVerifier = resolveOfflineOrNull(gameDirectory, configuredKey,
+                configuredKeyId, migrateLegacyConfiguration);
         if (localVerifier != null) {
             return localVerifier;
         }
@@ -50,8 +52,10 @@ public final class ManifestKeyTrustBootstrap {
 
     /** Load the persisted key trust needed for offline cache verification. */
     public static ManifestSignatureVerifier resolveOffline(File gameDirectory, String configuredKey,
-                                                          String configuredKeyId) throws IOException {
-        ManifestSignatureVerifier verifier = resolveOfflineOrNull(gameDirectory, configuredKey, configuredKeyId);
+                                                           String configuredKeyId,
+                                                           boolean migrateLegacyConfiguration) throws IOException {
+        ManifestSignatureVerifier verifier = resolveOfflineOrNull(gameDirectory, configuredKey,
+                configuredKeyId, migrateLegacyConfiguration);
         if (verifier == null) {
             throw new IOException("No local manifest key trust is available");
         }
@@ -59,7 +63,8 @@ public final class ManifestKeyTrustBootstrap {
     }
 
     private static ManifestSignatureVerifier resolveOfflineOrNull(File gameDirectory, String configuredKey,
-                                                                   String configuredKeyId) throws IOException {
+                                                                   String configuredKeyId,
+                                                                   boolean migrateLegacyConfiguration) throws IOException {
         TrustedKey trustedKey = loadTrust(gameDirectory);
         if (trustedKey != null) {
             ensureConfiguredTrustMatches(trustedKey, configuredKey, configuredKeyId);
@@ -73,7 +78,9 @@ public final class ManifestKeyTrustBootstrap {
             throw new IOException("A configured manifest public key requires a key id");
         }
         saveTrust(gameDirectory, configuredKey, keyId);
-        clearLegacyTrust(gameDirectory, configuredKey);
+        if (migrateLegacyConfiguration) {
+            clearLegacyTrust(gameDirectory, configuredKey);
+        }
         return new ManifestSignatureVerifier(configuredKey, keyId);
     }
 

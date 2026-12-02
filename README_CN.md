@@ -115,6 +115,14 @@ agent\setup-agent.bat C:\path\to\instance http://your-server:25565 BASE64_X509_E
     └── gui-runtimes/                     # 已校验的 V2 helper 运行时解压目录
 ```
 
+### 作为独立进程同步实例
+
+```text
+java -jar UpdateAgent_core.jar --config "<实例根目录>/mc-update.properties" --game-dir "<游戏运行目录>"
+```
+
+使用 Java 17+。配置文件必需，且须填写 `server`。独立入口使用内置 Swing 界面，核心版本由调用方管理。退出码 `0` 表示同步成功，`2` 表示用户选择跳过且签名缓存和本地文件校验通过，`3` 表示取消，`1` 表示失败。调用方只应在收到 `0` 或 `2` 时启动游戏。
+
 ## 签名清单配置
 
 服务端首次签名清单时，会在 `/data/manifest-keys/` 生成持久化 Ed25519 签名密钥，私钥不会通过 API 提供。管理员应通过可信渠道把 `/data/manifest-keys/manifest-signing-public.der.base64` 复制到每个客户端，并固定到 `mc-update.properties`：

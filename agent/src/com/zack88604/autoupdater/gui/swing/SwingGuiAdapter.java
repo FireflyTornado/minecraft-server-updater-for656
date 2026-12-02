@@ -12,11 +12,17 @@ public final class SwingGuiAdapter implements GuiAdapter {
 
     private final String gameDirectory;
     private final boolean debug;
+    private final boolean standalone;
     private final UiDispatcher dispatcher = new SwingUiDispatcher();
 
     public SwingGuiAdapter(String gameDirectory, boolean debug) {
+        this(gameDirectory, debug, false);
+    }
+
+    public SwingGuiAdapter(String gameDirectory, boolean debug, boolean standalone) {
         this.gameDirectory = Objects.requireNonNull(gameDirectory, "gameDirectory");
         this.debug = debug;
+        this.standalone = standalone;
     }
 
     @Override
@@ -26,6 +32,6 @@ public final class SwingGuiAdapter implements GuiAdapter {
 
     @Override
     public UpdateView create(UpdateViewActions actions) {
-        return new SwingUpdateView(actions, gameDirectory, debug);
+        return new SwingUpdateView(actions, gameDirectory, debug, standalone);
     }
 }

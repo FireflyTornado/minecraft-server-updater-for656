@@ -115,6 +115,14 @@ Runtime files owned by the updater:
     └── gui-runtimes/                     # verified V2 helper runtime extraction
 ```
 
+### Run instance synchronization in a separate process
+
+```text
+java -jar UpdateAgent_core.jar --config "<instance root>/mc-update.properties" --game-dir "<game directory>"
+```
+
+Use Java 17 or later. The configuration file is required and must specify `server`. The standalone entry point uses the built-in Swing interface and lets the caller manage core versions. Exit code `0` means synchronization succeeded, `2` means the user chose to skip and verification of the signed cache and local files passed, `3` means cancellation, and `1` means failure. The caller should only start the game after receiving `0` or `2`.
+
 ## Signed-manifest setup
 
 The server generates its persistent Ed25519 signing key under `/data/manifest-keys/` the first time it signs a manifest. Its private key is never exposed. Copy `/data/manifest-keys/manifest-signing-public.der.base64` to each client through an authenticated administrator channel and pin it in `mc-update.properties`:

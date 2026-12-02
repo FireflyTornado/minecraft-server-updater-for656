@@ -229,7 +229,7 @@ public final class AgentBootstrap {
     }
 
     /** Parse comma-separated server URLs with the legacy normalization rules. */
-    private static List<String> parseServerList(String raw) {
+    static List<String> parseServerList(String raw) {
         List<String> servers = new ArrayList<>();
         if (raw == null || raw.trim().isEmpty()) {
             return servers;

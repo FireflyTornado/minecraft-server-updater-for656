@@ -26,6 +26,11 @@ public interface UpdateViewActions {
     /** The user confirmed that the updater window should close. */
     void requestClose();
 
+    /** The user explicitly cancelled a launcher-managed update. */
+    default void requestCancelUpdate() {
+        requestClose();
+    }
+
     /**
      * Ask the controller to skip a failed update safely.
      *

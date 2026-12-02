@@ -7,6 +7,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.HashSet;
@@ -20,9 +21,15 @@ import java.util.function.Consumer;
 public final class FileManager {
 
     private final File gameDirectory;
+    private final List<Path> protectedPaths;
 
     public FileManager(File gameDirectory) {
+        this(gameDirectory, List.of());
+    }
+
+    public FileManager(File gameDirectory, List<Path> protectedPaths) {
         this.gameDirectory = gameDirectory;
+        this.protectedPaths = List.copyOf(protectedPaths);
     }
 
     /** Resolve a manifest path only when it remains inside the managed game directory. */
@@ -41,12 +48,25 @@ public final class FileManager {
         }
         try {
             File base = gameDirectory.getCanonicalFile();
-            File target = new File(base, path.replace('/', File.separatorChar))
-                    .getCanonicalFile();
-            return target.toPath().startsWith(base.toPath()) ? target : null;
+            File candidate = new File(base, path.replace('/', File.separatorChar));
+            File target = candidate.getCanonicalFile();
+            if (!target.toPath().startsWith(base.toPath())
+                    || isProtected(candidate.toPath().normalize()) || isProtected(target.toPath())) {
+                return null;
+            }
+            return target;
         } catch (IOException | SecurityException e) {
             return null;
         }
+    }
+
+    private boolean isProtected(Path path) {
+        for (Path protectedPath : protectedPaths) {
+            if (path.startsWith(protectedPath)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Return the file SHA-256 in lowercase hexadecimal, or null if unreadable. */
@@ -188,6 +208,10 @@ public final class FileManager {
         }
         for (File child : children) {
             checkpoint.run();
+            if (!protectedPaths.isEmpty() && (Files.isSymbolicLink(child.toPath())
+                    || resolveManagedFile(gameDirectory.toPath().relativize(child.toPath()).toString()) == null)) {
+                continue;
+            }
             if (child.isDirectory()) {
                 deleteStaleInDirectory(child, manifestSet, excludedPaths, log,
                         checkpoint, transaction);

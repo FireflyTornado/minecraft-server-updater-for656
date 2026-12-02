@@ -18,6 +18,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -40,6 +41,7 @@ public final class UpdateService {
     private final String manifestPublicKey;
     private final String manifestKeyId;
     private final DownloadSettings downloadSettings;
+    private final boolean agentMode;
     private final Object transactionLock = new Object();
 
     private FileTransaction activeTransaction;
@@ -56,10 +58,26 @@ public final class UpdateService {
     public UpdateService(String gameDirectory, List<String> serverUrls,
                          String manifestPublicKey, String manifestKeyId,
                          DownloadSettings downloadSettings) {
+        this(gameDirectory, serverUrls, manifestPublicKey, manifestKeyId, downloadSettings, null);
+    }
+
+    /** Create a resource-only service for a core selected by the launcher. */
+    public static UpdateService forStandalone(Path gameDirectory, Path configurationFile, List<String> serverUrls,
+                                              String manifestPublicKey, String manifestKeyId,
+                                              DownloadSettings downloadSettings) {
+        return new UpdateService(gameDirectory.toString(), serverUrls, manifestPublicKey, manifestKeyId,
+                downloadSettings, Objects.requireNonNull(configurationFile, "configurationFile"));
+    }
+
+    private UpdateService(String gameDirectory, List<String> serverUrls,
+                          String manifestPublicKey, String manifestKeyId,
+                          DownloadSettings downloadSettings, Path configurationFile) {
         this.gameDirectory = Objects.requireNonNull(gameDirectory, "gameDirectory");
         Objects.requireNonNull(serverUrls, "serverUrls");
         this.serverUrls = Collections.unmodifiableList(new ArrayList<>(serverUrls));
-        this.fileManager = new FileManager(new File(gameDirectory));
+        this.agentMode = configurationFile == null;
+        this.fileManager = new FileManager(new File(gameDirectory),
+                agentMode ? List.of() : List.of(configurationFile, Path.of(gameDirectory, ".mc-update")));
         this.manifestCache = new SignedManifestCacheStore(new File(gameDirectory));
         this.manifestPublicKey = manifestPublicKey;
         this.manifestKeyId = manifestKeyId;
@@ -128,7 +146,9 @@ public final class UpdateService {
             String manifestJson = manifestVerifier(serverClient).verifyEnvelope(signedEnvelope);
             Manifest manifest = ManifestParser.parse(manifestJson);
 
-            checkSelfUpdate(relay, serverClient, manifest, transaction);
+            if (agentMode) {
+                checkSelfUpdate(relay, serverClient, manifest, transaction);
+            }
 
             if (!manifest.isFileListPresent()) {
                 throw new IOException("Cannot parse manifest");
@@ -279,12 +299,13 @@ public final class UpdateService {
     }
 
     private ManifestSignatureVerifier manifestVerifier() throws IOException {
-        return ManifestKeyTrustBootstrap.resolveOffline(new File(gameDirectory), manifestPublicKey, manifestKeyId);
+        return ManifestKeyTrustBootstrap.resolveOffline(new File(gameDirectory), manifestPublicKey, manifestKeyId,
+                agentMode);
     }
 
     private ManifestSignatureVerifier manifestVerifier(ServerClient serverClient) throws IOException {
         return ManifestKeyTrustBootstrap.resolve(new File(gameDirectory), serverClient,
-                manifestPublicKey, manifestKeyId);
+                manifestPublicKey, manifestKeyId, agentMode);
     }
 
     private boolean needsDownload(EventRelay relay, File localFile, FileEntry entry) {
