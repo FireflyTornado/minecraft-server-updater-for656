@@ -6,6 +6,12 @@
 - [GUI Adapter API](GUI_ADAPTER_API.md)
 - [GUI Adapter API 中文说明](GUI_ADAPTER_API_CN.md) — 开发自定义 GUI 预设。
 
+## 与 HMCL-BF656 的集成
+
+- **独立运行。** 启用实例更新器后，BF656 根据 `/api/v3/manifest` 的签名清单选择并缓存核心，再通过 `--config` 和 `--game-dir` 调用 `UpdateAgent_core.jar`，在 Minecraft 启动前同步资源。 [HMCL-BF656](https://github.com/FireflyTornado/HMCL-BF656)
+- **就绪与回退。** 核心在更新窗口初始化后输出 `BF656_UPDATER_READY`。候选核心在此之前退出时，BF656 可以回退到上一版。核心以 `0`（同步成功）或 `2`（跳过且校验通过）退出时，启动器继续启动游戏。
+- **可选预设。** 核心沿用原有 `server-gui` 选择规则。服务端可以通过现有 `/api/v3/gui-preset` 发布可选的 `shared_runtime` 轻量包。运行时兼容时，helper 通过 `-Dbf656.updater.javafx` 复用启动器提供的 JavaFX。轻量包不可用时，核心会尝试同一发布的完整平台包，再回退到 Swing。
+
 ## 文档索引
 
 | 文件 | 面向对象 | 作用 |

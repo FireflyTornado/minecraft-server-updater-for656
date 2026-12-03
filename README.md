@@ -6,6 +6,12 @@
 - [GUI Adapter API](GUI_ADAPTER_API.md) — build a custom GUI preset.
 - [GUI Adapter API（中文）](GUI_ADAPTER_API_CN.md)
 
+## HMCL-BF656 integration
+
+- **Standalone updater.** When enabled for an instance, BF656 selects and caches the core using the signed `/api/v3/manifest`, then runs `UpdateAgent_core.jar` with `--config` and `--game-dir` before starting Minecraft. [HMCL-BF656](https://github.com/FireflyTornado/HMCL-BF656)
+- **Startup and fallback.** The core emits `BF656_UPDATER_READY` after initializing its update window. BF656 can try a previous core if the candidate exits before that signal. Exit codes `0` (synchronized) and `2` (verified skip) let the launcher continue.
+- **Optional GUI presets.** The core keeps the existing `server-gui` selection rules. `/api/v3/gui-preset` can advertise an optional `shared_runtime` archive. Its helper uses JavaFX supplied by BF656 through `-Dbf656.updater.javafx` when compatible. If the lightweight archive is unusable, the core tries the complete platform archive from the same publication, then Swing.
+
 ## Documentation map
 
 | File | Audience | Purpose |
