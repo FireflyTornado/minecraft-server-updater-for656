@@ -62,6 +62,17 @@ public final class ManifestKeyTrustBootstrap {
         return verifier;
     }
 
+    /** Verify proposed configuration against the saved key without changing the trust record. */
+    public static void requireMatchingTrust(File gameDirectory, String configuredKey, String configuredKeyId)
+            throws IOException {
+        TrustedKey trustedKey = loadTrust(gameDirectory);
+        if (trustedKey == null) {
+            throw new IOException("No local manifest key trust is available");
+        }
+        ensureConfiguredTrustMatches(trustedKey,
+                trim(configuredKey) == null ? trustedKey.publicKey : configuredKey, configuredKeyId);
+    }
+
     private static ManifestSignatureVerifier resolveOfflineOrNull(File gameDirectory, String configuredKey,
                                                                    String configuredKeyId,
                                                                    boolean migrateLegacyConfiguration) throws IOException {

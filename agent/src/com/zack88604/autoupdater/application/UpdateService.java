@@ -1,10 +1,11 @@
 package com.zack88604.autoupdater.application;
 
+import com.zack88604.autoupdater.config.AgentConfig;
+import com.zack88604.autoupdater.config.DownloadSettings;
 import com.zack88604.autoupdater.domain.AgentArtifact;
 import com.zack88604.autoupdater.domain.FileEntry;
 import com.zack88604.autoupdater.domain.Manifest;
 import com.zack88604.autoupdater.domain.UpdateResult;
-import com.zack88604.autoupdater.config.DownloadSettings;
 import com.zack88604.autoupdater.gui.api.UpdatePhase;
 import com.zack88604.autoupdater.infrastructure.files.FileManager;
 import com.zack88604.autoupdater.infrastructure.cache.SignedManifestCacheStore;
@@ -16,9 +17,12 @@ import com.zack88604.autoupdater.infrastructure.security.ManifestKeyTrustBootstr
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -42,6 +46,7 @@ public final class UpdateService {
     private final String manifestKeyId;
     private final DownloadSettings downloadSettings;
     private final boolean agentMode;
+    private final Path configurationFile;
     private final Object transactionLock = new Object();
 
     private FileTransaction activeTransaction;
@@ -75,6 +80,7 @@ public final class UpdateService {
         this.gameDirectory = Objects.requireNonNull(gameDirectory, "gameDirectory");
         Objects.requireNonNull(serverUrls, "serverUrls");
         this.serverUrls = Collections.unmodifiableList(new ArrayList<>(serverUrls));
+        this.configurationFile = configurationFile;
         this.agentMode = configurationFile == null;
         this.fileManager = new FileManager(new File(gameDirectory),
                 agentMode ? List.of() : List.of(configurationFile, Path.of(gameDirectory, ".mc-update")));
@@ -130,6 +136,7 @@ public final class UpdateService {
         }
 
         EventRelay relay = new EventRelay(listener, control);
+        File stagedConfiguration = null;
         try {
             ServerClient serverClient = new ServerClient(serverUrls, relay, downloadSettings);
 
@@ -171,19 +178,23 @@ public final class UpdateService {
             int total = manifestFiles.size();
             int checked = 0;
             int updated = 0;
-
+            FileEntry configurationEntry = null;
             for (FileEntry entry : manifestFiles) {
                 relay.checkpoint();
                 checked++;
                 String relativePath = entry.getPath();
-                File localFile = fileManager.resolveManagedFile(relativePath);
+                File localFile = fileManager.resolveManifestFile(relativePath, configurationFile);
                 if (localFile == null) {
                     relay.log("  [REJECT] " + relativePath + " (unsafe manifest path)");
                     throw new IOException("Unsafe manifest path: " + relativePath);
                 }
 
-                boolean needsDownload = needsDownload(relay, localFile, entry);
-                if (needsDownload) {
+                if (localFile.toPath().equals(configurationFile)) {
+                    if (configurationEntry != null) {
+                        throw new IOException("Duplicate instance configuration in manifest: " + relativePath);
+                    }
+                    configurationEntry = entry;
+                } else if (needsDownload(relay, localFile, entry)) {
                     updateFile(relay, serverClient, localFile, entry, transaction);
                     updated++;
                 }
@@ -199,11 +210,38 @@ public final class UpdateService {
             fileManager.cleanStaleFiles(manifestFiles, manifest.getManagedPaths(),
                     manifest.getExcludedPaths(), relay::log, relay::checkpoint, transaction);
 
-            verifyManifestResources(relay, manifest, "Verifying updated resources before caching...");
+            if (configurationEntry != null
+                    && needsDownload(relay, configurationFile.toFile(), configurationEntry)) {
+                stagedConfiguration = Files.createTempFile(configurationFile.getParent(),
+                        ".mc-update-config-", ".tmp").toFile();
+                downloadFile(relay, serverClient, configurationEntry, stagedConfiguration);
+                validateManagedConfiguration(stagedConfiguration.toPath());
+                relay.finishDownload();
+                updated++;
+            }
+
+            verifyManifestResources(relay, manifest, stagedConfiguration,
+                    "Verifying updated resources before caching...");
             relay.checkpoint();
+            if (stagedConfiguration != null) {
+                // Publish the next launch's configuration only after checking the full release.
+                File target = fileManager.resolveManifestFile(configurationEntry.getPath(), configurationFile);
+                if (target == null || !target.toPath().equals(configurationFile)) {
+                    throw new IOException("Instance configuration path changed during the update");
+                }
+                Files.move(stagedConfiguration.toPath(), target.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                stagedConfiguration = null;
+            }
             UpdateResult result = new UpdateResult(updated, 0);
-            transaction.commit();
-            clearActiveTransaction(transaction);
+            try {
+                transaction.commit();
+            } catch (IOException cleanupError) {
+                // The file changes are already committed; backup cleanup cannot be retried as an update.
+                relay.logWithoutCheckpoint("  [WARN] Cannot remove update backups: " + cleanupError.getMessage());
+            } finally {
+                clearActiveTransaction(transaction);
+            }
             saveVerifiedManifestCache(relay, signedEnvelope);
             return result;
         } catch (UpdateExecutionControl.CancelledException cancellation) {
@@ -216,6 +254,9 @@ public final class UpdateService {
             // Preserve originals across retries until success, rollback or exit.
             throw error;
         } finally {
+            if (stagedConfiguration != null) {
+                stagedConfiguration.delete();
+            }
             relay.flushLogs();
         }
     }
@@ -255,20 +296,23 @@ public final class UpdateService {
             if (!manifest.isFileListPresent()) {
                 throw new IOException("Cached signed manifest does not contain a file list");
             }
-            verifyManifestResources(relay, manifest, "Verifying local files against cached manifest...");
+            verifyManifestResources(relay, manifest, null, "Verifying local files against cached manifest...");
             relay.overallProgress(100);
         } finally {
             relay.flushLogs();
         }
     }
 
-    private void verifyManifestResources(EventRelay relay, Manifest manifest, String status)
-            throws IOException {
+    private void verifyManifestResources(EventRelay relay, Manifest manifest,
+                                         File stagedConfiguration, String status) throws IOException {
         relay.status(UpdatePhase.CHECKING, status, null, true);
         int checked = 0;
         for (FileEntry entry : manifest.getFiles()) {
             relay.checkpoint();
-            File localFile = fileManager.resolveManagedFile(entry.getPath());
+            File localFile = fileManager.resolveManifestFile(entry.getPath(), configurationFile);
+            if (localFile != null && localFile.toPath().equals(configurationFile) && stagedConfiguration != null) {
+                localFile = stagedConfiguration;
+            }
             if (localFile == null || !localFile.isFile() || localFile.length() != entry.getSize()) {
                 throw new IOException("Cached manifest resource is missing or has an invalid size: " + entry.getPath());
             }
@@ -284,9 +328,9 @@ public final class UpdateService {
     private void saveVerifiedManifestCache(EventRelay relay, String envelope) {
         try {
             manifestCache.save(serverIdentity(), envelope);
-            relay.log("Saved verified signed manifest cache");
+            relay.logWithoutCheckpoint("Saved verified signed manifest cache");
         } catch (IOException error) {
-            relay.log("  [WARN] Cannot save signed manifest cache: " + error.getMessage());
+            relay.logWithoutCheckpoint("  [WARN] Cannot save signed manifest cache: " + error.getMessage());
         }
     }
 
@@ -328,49 +372,79 @@ public final class UpdateService {
         return false;
     }
 
-    private void updateFile(EventRelay relay, ServerClient serverClient,
-                               File localFile, FileEntry entry,
-                               FileTransaction transaction) throws IOException {
-        String relativePath = entry.getPath();
-        relay.status(UpdatePhase.DOWNLOADING, "Downloading: " + relativePath, null, false);
-        relay.log("         -> Downloading " + relativePath + "...");
+    private void updateFile(EventRelay relay, ServerClient serverClient, File localFile, FileEntry entry,
+                            FileTransaction transaction) throws IOException {
         File parent = localFile.getParentFile();
         if (parent != null && !parent.isDirectory()) {
             parent.mkdirs();
         }
-        File temporaryFile = new File(localFile.getPath() + ".tmp");
-
-        relay.startDownload(relativePath, UpdateEvent.DownloadKind.MANAGED_FILE, entry.getSize());
+        File temporaryFile = agentMode ? new File(localFile.getPath() + ".tmp")
+                : Files.createTempFile(parent.toPath(), ".mc-update-resource-", ".tmp").toFile();
         long downloadStartedAt = System.currentTimeMillis();
         boolean updated = false;
         try {
-            serverClient.downloadWithFallback(
-                    "/api/files/" + ServerClient.encodePath(relativePath), temporaryFile,
-                    entry.getSize(), entry.getSha256());
-            relay.checkpoint();
-            fileManager.replaceDownloadedFile(temporaryFile, localFile, transaction);
+            downloadFile(relay, serverClient, entry, temporaryFile);
+            try {
+                fileManager.replaceDownloadedFile(temporaryFile, localFile, transaction);
+            } catch (IOException failure) {
+                String message = "File installation failed: " + entry.getPath();
+                relay.log("  [FAIL]  " + message + ": " + failure.getMessage());
+                throw new IOException(message, failure);
+            }
+            updated = true;
             long elapsed = System.currentTimeMillis() - downloadStartedAt;
             double averageSpeed = elapsed > 0 ? entry.getSize() * 1000.0 / elapsed : 0;
             relay.log("         -> Done (" + entry.getSize() + " bytes, " + formatSpeed(averageSpeed) + ")");
-            updated = true;
+            relay.finishDownload();
+        } finally {
+            if (!updated) {
+                temporaryFile.delete();
+            }
+        }
+    }
+
+    private void downloadFile(EventRelay relay, ServerClient serverClient, FileEntry entry, File temporaryFile)
+            throws IOException {
+        String relativePath = entry.getPath();
+        relay.status(UpdatePhase.DOWNLOADING, "Downloading: " + relativePath, null, false);
+        relay.log("         -> Downloading " + relativePath + "...");
+        relay.startDownload(relativePath, UpdateEvent.DownloadKind.MANAGED_FILE, entry.getSize());
+        try {
+            serverClient.downloadWithFallback("/api/files/" + ServerClient.encodePath(relativePath),
+                    temporaryFile, entry.getSize(), entry.getSha256());
+            relay.checkpoint();
         } catch (ServerClient.DownloadFailedException failure) {
             String message = "File download failed: " + relativePath + " (reason: "
                     + failure.getReason().name() + "; attempts: " + failure.getAttempts() + ")";
             relay.log("  [FAIL]  " + message + ": " + failure.getMessage());
             throw new IOException(message, failure);
-        } catch (IOException failure) {
-            String message = "File installation failed: " + relativePath;
-            relay.log("  [FAIL]  " + message + ": " + failure.getMessage());
-            throw new IOException(message, failure);
-        } finally {
-            try {
-                // An error retains this file's actual progress for the terminal snapshot.
-                if (updated) relay.finishDownload();
-            } finally {
-                if (!updated) {
-                    temporaryFile.delete();
+        }
+    }
+
+    private void validateManagedConfiguration(Path stagedConfiguration) throws IOException {
+        try {
+            AgentConfig config = AgentConfig.loadStandalone(stagedConfiguration, Path.of(gameDirectory));
+            boolean foundServer = false;
+            for (String server : config.getServer().split(",")) {
+                if (server.isBlank()) {
+                    continue;
                 }
+                URI address = URI.create(server.trim());
+                String scheme = address.getScheme();
+                if (address.getHost() == null || !("http".equalsIgnoreCase(scheme)
+                        || "https".equalsIgnoreCase(scheme)) || address.getQuery() != null
+                        || address.getFragment() != null || address.getPort() > 65535) {
+                    throw new IllegalArgumentException("Expected an HTTP or HTTPS update server URL");
+                }
+                foundServer = true;
             }
+            if (!foundServer) {
+                throw new IllegalArgumentException("No update server configured");
+            }
+            ManifestKeyTrustBootstrap.requireMatchingTrust(new File(gameDirectory),
+                    config.getManifestPublicKey(), config.getManifestKeyId());
+        } catch (IOException | IllegalArgumentException failure) {
+            throw new IOException("Invalid updated instance configuration: " + failure.getMessage(), failure);
         }
     }
 
@@ -520,6 +594,10 @@ public final class UpdateService {
 
         synchronized void log(String message) {
             checkpoint();
+            logWithoutCheckpoint(message);
+        }
+
+        synchronized void logWithoutCheckpoint(String message) {
             pendingLogs.add(message);
             if (pendingLogs.size() >= LOG_BATCH_SIZE) {
                 flushLogs();

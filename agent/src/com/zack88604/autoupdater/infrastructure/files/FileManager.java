@@ -34,6 +34,11 @@ public final class FileManager {
 
     /** Resolve a manifest path only when it remains inside the managed game directory. */
     public File resolveManagedFile(String relativePath) {
+        return resolveManifestFile(relativePath, null);
+    }
+
+    /** Allow an explicit manifest entry for the active configuration, while keeping it protected during cleanup. */
+    public File resolveManifestFile(String relativePath, Path configurationFile) {
         if (relativePath == null || relativePath.isEmpty()) {
             return null;
         }
@@ -50,8 +55,12 @@ public final class FileManager {
             File base = gameDirectory.getCanonicalFile();
             File candidate = new File(base, path.replace('/', File.separatorChar));
             File target = candidate.getCanonicalFile();
-            if (!target.toPath().startsWith(base.toPath())
-                    || isProtected(candidate.toPath().normalize()) || isProtected(target.toPath())) {
+            Path candidatePath = candidate.toPath().normalize();
+            Path targetPath = target.toPath();
+            Path allowedPath = configurationFile != null && configurationFile.equals(candidatePath)
+                    && configurationFile.equals(targetPath) ? configurationFile : null;
+            if (!targetPath.startsWith(base.toPath())
+                    || isProtected(candidatePath, allowedPath) || isProtected(targetPath, allowedPath)) {
                 return null;
             }
             return target;
@@ -60,9 +69,9 @@ public final class FileManager {
         }
     }
 
-    private boolean isProtected(Path path) {
+    private boolean isProtected(Path path, Path allowedPath) {
         for (Path protectedPath : protectedPaths) {
-            if (path.startsWith(protectedPath)) {
+            if (!protectedPath.equals(allowedPath) && path.startsWith(protectedPath)) {
                 return true;
             }
         }
