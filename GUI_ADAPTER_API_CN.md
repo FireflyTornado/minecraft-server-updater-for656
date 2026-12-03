@@ -646,6 +646,8 @@ public final class FxHelperMain implements JavaHelperEntrypoint {
 }
 ```
 
+要启用首帧确认，在 `META-INF/mc-update-gui.properties` 中声明 `first-frame-ack=true`。更新器收到 `READY` 后会发送带初始状态的 `OPEN_FIRST_FRAME`。helper 显示窗口并渲染该状态后调用 `session.signalFirstFrameReady()`。确认前出现异常或超时按启动失败处理。保留对 `OPEN` 和 `RENDER` 的处理可兼容忽略该字段的旧核心。缺少该字段的 V2 preset 沿用原握手。
+
 helper 显示 `ClosePolicy.CONFIRM` 对话框时，应在显示前调用
 `session.beginCloseConfirmation()`；用户拒绝时调用
 `session.cancelCloseConfirmation()`，确认时调用 `session.requestClose()`。原生窗口

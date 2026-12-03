@@ -681,6 +681,8 @@ public final class FxHelperMain implements JavaHelperEntrypoint {
 }
 ```
 
+To opt in to first-frame acknowledgement, declare `first-frame-ack=true` in `META-INF/mc-update-gui.properties`. After `READY`, the updater sends `OPEN_FIRST_FRAME` with the initial state. Show the window, render the state, then call `session.signalFirstFrameReady()`. An exception or timeout before this acknowledgement is a startup failure. Keep handling `OPEN` and `RENDER` for older cores, which ignore the metadata field. V2 presets without the field use the original handshake.
+
 When the helper shows a `ClosePolicy.CONFIRM` dialog, call
 `session.beginCloseConfirmation()` before displaying it; call
 `session.cancelCloseConfirmation()` on rejection, or `session.requestClose()`

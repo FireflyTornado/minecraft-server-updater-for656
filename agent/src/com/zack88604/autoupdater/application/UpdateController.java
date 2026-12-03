@@ -120,11 +120,10 @@ public final class UpdateController implements UpdateViewActions {
     @Override
     public void beginCloseConfirmation() {
         synchronized (closeLock) {
-            if (closePolicy != ClosePolicy.CONFIRM || closeRequested || retryRequested || confirmationPaused) {
-                return;
+            if (closePolicy == ClosePolicy.CONFIRM && !closeRequested && !retryRequested
+                    && !confirmationPaused && executionControl.tryPause()) {
+                confirmationPaused = true;
             }
-            confirmationPaused = true;
-            executionControl.pause();
         }
     }
 
@@ -235,14 +234,12 @@ public final class UpdateController implements UpdateViewActions {
 
     private boolean markCloseRequested(boolean cancelUpdate) {
         synchronized (closeLock) {
-            if (closeRequested || retryRequested) {
+            if (closeRequested || retryRequested || (cancelUpdate && !executionControl.tryCancel())) {
                 return false;
             }
             closeRequested = true;
             confirmationPaused = false;
-            if (cancelUpdate) {
-                executionControl.cancel();
-            } else {
+            if (!cancelUpdate) {
                 executionControl.resume();
             }
             return true;

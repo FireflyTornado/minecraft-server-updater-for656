@@ -7,6 +7,7 @@ import com.zack88604.autoupdater.domain.FileEntry;
 import com.zack88604.autoupdater.domain.Manifest;
 import com.zack88604.autoupdater.domain.UpdateResult;
 import com.zack88604.autoupdater.gui.api.UpdatePhase;
+import com.zack88604.autoupdater.gui.api.UpdateUiState;
 import com.zack88604.autoupdater.infrastructure.files.FileManager;
 import com.zack88604.autoupdater.infrastructure.cache.SignedManifestCacheStore;
 import com.zack88604.autoupdater.infrastructure.files.FileTransaction;
@@ -222,14 +223,17 @@ public final class UpdateService {
 
             verifyManifestResources(relay, manifest, stagedConfiguration,
                     "Verifying updated resources before caching...");
-            relay.checkpoint();
+            File configurationTarget = null;
             if (stagedConfiguration != null) {
-                // Publish the next launch's configuration only after checking the full release.
-                File target = fileManager.resolveManifestFile(configurationEntry.getPath(), configurationFile);
-                if (target == null || !target.toPath().equals(configurationFile)) {
+                configurationTarget = fileManager.resolveManifestFile(configurationEntry.getPath(), configurationFile);
+                if (configurationTarget == null || !configurationTarget.toPath().equals(configurationFile)) {
                     throw new IOException("Instance configuration path changed during the update");
                 }
-                Files.move(stagedConfiguration.toPath(), target.toPath(),
+            }
+            control.beginCommit();
+            relay.status(UpdatePhase.CHECKING, UpdateUiState.FINALIZING_STATUS, null, true);
+            if (stagedConfiguration != null) {
+                Files.move(stagedConfiguration.toPath(), configurationTarget.toPath(),
                         StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
                 stagedConfiguration = null;
             }

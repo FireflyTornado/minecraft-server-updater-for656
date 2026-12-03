@@ -354,7 +354,8 @@ public final class GuiPresetStore {
                     ? JavaHelperRuntimeManifest.read(preset) : null;
             return new GuiPreset(archive, displayName, version, factoryClassName,
                     runtimeKind, runtimeManifestPath, target, runtime == null ? 8 : runtime.getMinimumJavaVersion(),
-                    runtime == null ? null : runtime.getMinimumHostJavaFxVersion());
+                    runtime == null ? null : runtime.getMinimumHostJavaFxVersion(),
+                    runtime != null && "true".equalsIgnoreCase(trim(values.getProperty("first-frame-ack"))));
         } catch (IOException | IllegalArgumentException ignored) {
             return null;
         }

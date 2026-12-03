@@ -28,15 +28,16 @@ public final class GuiPreset {
     private final GuiPlatform targetPlatform;
     private final int minimumJavaVersion;
     private final String minimumHostJavaFxVersion;
+    private final boolean firstFrameAcknowledgement;
 
     GuiPreset(File archive, String displayName, String version, String factoryClassName,
               RuntimeKind runtimeKind, String runtimeManifestPath) {
-        this(archive, displayName, version, factoryClassName, runtimeKind, runtimeManifestPath, null, 8, null);
+        this(archive, displayName, version, factoryClassName, runtimeKind, runtimeManifestPath, null, 8, null, false);
     }
 
     GuiPreset(File archive, String displayName, String version, String factoryClassName,
               RuntimeKind runtimeKind, String runtimeManifestPath, GuiPlatform targetPlatform,
-              int minimumJavaVersion, String minimumHostJavaFxVersion) {
+              int minimumJavaVersion, String minimumHostJavaFxVersion, boolean firstFrameAcknowledgement) {
         this.archive = Objects.requireNonNull(archive, "archive");
         this.displayName = Objects.requireNonNull(displayName, "displayName");
         this.version = version;
@@ -46,6 +47,7 @@ public final class GuiPreset {
         this.targetPlatform = targetPlatform;
         this.minimumJavaVersion = minimumJavaVersion;
         this.minimumHostJavaFxVersion = minimumHostJavaFxVersion;
+        this.firstFrameAcknowledgement = firstFrameAcknowledgement;
     }
 
     /** Return the preset JAR selected by the user. */
@@ -90,6 +92,8 @@ public final class GuiPreset {
     public int getMinimumJavaVersion() { return minimumJavaVersion; }
 
     public String getMinimumHostJavaFxVersion() { return minimumHostJavaFxVersion; }
+
+    boolean acknowledgesFirstFrame() { return firstFrameAcknowledgement; }
 
     public boolean isCompatible() {
         return (targetPlatform == null || targetPlatform.equals(GuiPlatform.current()))
