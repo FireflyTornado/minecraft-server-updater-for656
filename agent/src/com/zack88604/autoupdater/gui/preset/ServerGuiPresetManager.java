@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Retrieves and installs a server GUI preset before UI creation.
@@ -42,6 +43,11 @@ public final class ServerGuiPresetManager {
     }
 
     public Resolution resolve(List<String> serverUrls, GuiPresetStore store) {
+        return resolve(serverUrls, store, null);
+    }
+
+    /** Resolves only the shared-runtime offer when BF656 supplies a JavaFX runtime. */
+    public Resolution resolve(List<String> serverUrls, GuiPresetStore store, LauncherJavaFxRuntime launcherRuntime) {
         boolean offerPresent = false;
         if (serverUrls == null) {
             return new Resolution(null, false);
@@ -50,7 +56,8 @@ public final class ServerGuiPresetManager {
             ServerGuiPresetTransport.Response response = transport.fetchDescriptorAttempt(
                     serverUrl, DESCRIPTOR_PATH);
             if (response == null) continue;
-            boolean legacy = response.getStatusCode() == 404 || response.getStatusCode() == 405;
+            boolean legacy = launcherRuntime == null
+                    && (response.getStatusCode() == 404 || response.getStatusCode() == 405);
             if (legacy) {
                 response = transport.fetchDescriptorAttempt(serverUrl, LEGACY_DESCRIPTOR_PATH);
             }
@@ -59,8 +66,12 @@ public final class ServerGuiPresetManager {
 
             ServerGuiPresetOffer offer;
             try {
-                offer = legacy ? ServerGuiPresetOffer.parse(response.getBody())
-                        : ServerGuiPresetOffer.parseCatalog(response.getBody(), GuiPlatform.current());
+                if (launcherRuntime != null) {
+                    offer = ServerGuiPresetOffer.parseShared(response.getBody(), launcherRuntime);
+                } else {
+                    offer = legacy ? ServerGuiPresetOffer.parse(response.getBody())
+                            : ServerGuiPresetOffer.parseCatalog(response.getBody(), GuiPlatform.current());
+                }
             } catch (IllegalArgumentException error) {
                 System.err.println("[GUI preset] Invalid descriptor: " + error.getMessage());
                 continue;
@@ -117,8 +128,9 @@ public final class ServerGuiPresetManager {
     private static GuiPreset compatiblePreset(File archive, ServerGuiPresetOffer offer) {
         GuiPreset preset = GuiPresetStore.readMetadata(archive);
         if (preset == null || !preset.isCompatible()) return null;
-        if (offer.getPlatform() != null
-                && (!offer.getPlatform().equals(preset.getTargetPlatform())
+        if (!Objects.equals(offer.getMinimumHostJavaFxVersion(), preset.getMinimumHostJavaFxVersion())) return null;
+        if ((offer.getPlatform() != null || offer.getMinimumHostJavaFxVersion() != null)
+                && (!Objects.equals(offer.getPlatform(), preset.getTargetPlatform())
                     || offer.getMinimumJavaVersion() != preset.getMinimumJavaVersion()
                     || !offer.getVersion().equals(preset.getVersion()))) {
             return null;

@@ -14,6 +14,7 @@ SAFE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
 SAFE_ARCHIVE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.jar')
 DOWNLOAD_PREFIX = '/api/v2/gui-presets/'
 OFFER_FIELDS = ('path', 'sha256', 'size')
+JAVAFX_VERSION = re.compile(r'[1-9][0-9](?:\.(?:0|[1-9][0-9]{0,3})){0,3}')
 
 
 def unique_object(pairs):
@@ -48,6 +49,11 @@ def validate_source(value):
             validate_filename(archive)
     if filename is None and variants is None:
         raise ValueError('generation.gui_preset requires file and/or variants')
+    if 'shared_runtime' in value:
+        shared = value['shared_runtime']
+        validate_filename(shared)
+        if not variants or shared == filename or shared in variants.values():
+            raise ValueError('gui_preset.shared_runtime requires separate complete platform variants')
     return preset_id, version, filename
 
 
@@ -113,18 +119,19 @@ def _properties(archive, entry, limit):
     return result
 
 
-def _build_archive(directory, filename, platform=None, version=None):
+def _build_archive(directory, filename, platform=None, version=None, shared=False):
     archive = _archive_path(directory, filename)
     if not zipfile.is_zipfile(archive):
         raise ValueError(f'preset archive is not a valid JAR/ZIP file: {filename}')
     result = {'file': filename, 'path': DOWNLOAD_PREFIX + filename,
               'sha256': _sha256(archive), 'size': archive.stat().st_size}
-    if platform is not None:
+    if platform is not None or shared:
         try:
             with zipfile.ZipFile(archive) as jar:
                 gui = _properties(jar, 'META-INF/mc-update-gui.properties', 16 * 1024)
                 if (gui.get('preset-api') != '2' or gui.get('runtime-kind') != 'java-helper'
-                        or (gui.get('target-os'), gui.get('target-arch')) != PLATFORMS[platform]
+                        or (gui.get('target-os'), gui.get('target-arch'))
+                        != (PLATFORMS[platform] if platform is not None else (None, None))
                         or gui.get('version') != version):
                     raise ValueError(f'preset metadata does not match {platform} / {version}: {filename}')
                 runtime = _properties(jar, gui.get('runtime-manifest'), 32 * 1024)
@@ -132,10 +139,22 @@ def _build_archive(directory, filename, platform=None, version=None):
                 if not re.fullmatch(r'[0-9]{1,2}', raw_minimum) or not 8 <= int(raw_minimum) <= 99:
                     raise ValueError(f'invalid minimum Java version: {filename}')
                 minimum = int(raw_minimum)
+                javafx = runtime.get('host-javafx-min-version')
+                if shared:
+                    if (not javafx or not JAVAFX_VERSION.fullmatch(javafx)
+                            or runtime.get('module-path') or runtime.get('classpath')
+                            or any(name.lower().endswith(('.jar', '.dll', '.so', '.dylib'))
+                                   for name in jar.namelist())):
+                        raise ValueError(f'invalid shared JavaFX runtime metadata: {filename}')
+                elif javafx is not None:
+                    raise ValueError(f'complete GUI preset requires its own JavaFX runtime: {filename}')
         except (KeyError, zipfile.BadZipFile, UnicodeError) as error:
             raise ValueError(f'invalid preset metadata: {filename}: {error}') from error
-        result.update(os=PLATFORMS[platform][0], arch=PLATFORMS[platform][1],
-                      minimum_java_version=minimum)
+        result['minimum_java_version'] = minimum
+        if shared:
+            result['minimum_javafx_version'] = javafx
+        else:
+            result.update(os=PLATFORMS[platform][0], arch=PLATFORMS[platform][1])
     return result
 
 
@@ -148,6 +167,8 @@ def build_descriptor(source, directory):
         # Only declared variants are required. A Windows-only release is valid.
         result['variants'] = {platform: _build_archive(directory, archive, platform, version)
                               for platform, archive in source['variants'].items()}
+    if 'shared_runtime' in source:
+        result['shared_runtime'] = _build_archive(directory, source['shared_runtime'], version=version, shared=True)
     return result
 
 
@@ -182,6 +203,9 @@ def public_descriptor(record, directory):
             raise ValueError('invalid published GUI preset variants')
         source['variants'] = {key: value.get('file') if isinstance(value, dict) else None
                               for key, value in record['variants'].items()}
+    if 'shared_runtime' in record:
+        shared = record['shared_runtime']
+        source['shared_runtime'] = shared.get('file') if isinstance(shared, dict) else None
     preset_id, version, filename = validate_source(source)
     result = {'id': preset_id, 'version': version}
     if filename is not None:
@@ -189,4 +213,12 @@ def public_descriptor(record, directory):
     if 'variants' in record:
         result['variants'] = {platform: _check_published_archive(offer, directory, platform)
                               for platform, offer in record['variants'].items()}
+    if 'shared_runtime' in record:
+        result['shared_runtime'] = _check_published_archive(shared, directory)
+        minimum = shared.get('minimum_java_version')
+        javafx = shared.get('minimum_javafx_version')
+        if (type(minimum) is not int or not 8 <= minimum <= 99
+                or not isinstance(javafx, str) or not JAVAFX_VERSION.fullmatch(javafx)):
+            raise ValueError('invalid published shared JavaFX runtime requirements')
+        result['shared_runtime'].update(minimum_java_version=minimum, minimum_javafx_version=javafx)
     return result

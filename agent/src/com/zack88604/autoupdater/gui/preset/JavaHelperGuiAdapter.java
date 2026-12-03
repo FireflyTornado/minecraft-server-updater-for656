@@ -58,6 +58,12 @@ public final class JavaHelperGuiAdapter implements GuiAdapter {
      */
     public JavaHelperGuiAdapter(GuiPreset preset, GuiAdapterContext context,
                                 JavaHelperLaunchSpec launchSpec) throws IOException {
+        this(preset, context, launchSpec, null);
+    }
+
+    public JavaHelperGuiAdapter(GuiPreset preset, GuiAdapterContext context,
+                                JavaHelperLaunchSpec launchSpec, LauncherJavaFxRuntime launcherRuntime)
+            throws IOException {
         Objects.requireNonNull(preset, "preset");
         this.context = Objects.requireNonNull(context, "context");
         Objects.requireNonNull(launchSpec, "launchSpec");
@@ -70,7 +76,7 @@ public final class JavaHelperGuiAdapter implements GuiAdapter {
 
         JavaHelperRuntimeInstaller.PreparedRuntime runtime =
                 JavaHelperRuntimeInstaller.prepare(preset,
-                        new File(context.getUpdaterConfigurationDirectory()));
+                        new File(context.getUpdaterConfigurationDirectory()), launcherRuntime);
         ensureJavaVersion(runtime.getMinimumJavaVersion());
         ProcessBuilder processBuilder = new ProcessBuilder(buildCommand(preset, runtime, launchSpec));
         process = processBuilder.start();

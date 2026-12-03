@@ -21,6 +21,7 @@ final class JavaHelperRuntimeManifest {
 
     private final String helperMainClass;
     private final int minimumJavaVersion;
+    private final String minimumHostJavaFxVersion;
     private final List<String> classPathResources;
     private final List<String> modulePathResources;
     private final List<String> addModules;
@@ -30,9 +31,10 @@ final class JavaHelperRuntimeManifest {
                                       List<String> classPathResources,
                                       List<String> modulePathResources,
                                       List<String> addModules,
-                                      Map<String, String> expectedHashes) {
+                                      Map<String, String> expectedHashes, String minimumHostJavaFxVersion) {
         this.helperMainClass = helperMainClass;
         this.minimumJavaVersion = minimumJavaVersion;
+        this.minimumHostJavaFxVersion = minimumHostJavaFxVersion;
         this.classPathResources = immutableCopy(classPathResources);
         this.modulePathResources = immutableCopy(modulePathResources);
         this.addModules = immutableCopy(addModules);
@@ -60,6 +62,17 @@ final class JavaHelperRuntimeManifest {
             List<String> classPath = parseResourceList(values.getProperty("classpath"));
             List<String> modulePath = parseResourceList(values.getProperty("module-path"));
             List<String> addModules = parseModuleList(values.getProperty("add-modules"));
+            String minimumHostJavaFxVersion = trim(values.getProperty("host-javafx-min-version"));
+            if (minimumHostJavaFxVersion != null) {
+                try {
+                    Runtime.Version.parse(minimumHostJavaFxVersion);
+                } catch (IllegalArgumentException error) {
+                    throw new IOException("Invalid minimum launcher JavaFX version", error);
+                }
+                if (!classPath.isEmpty() || !modulePath.isEmpty() || !addModules.contains("javafx.controls")) {
+                    throw new IOException("Invalid shared JavaFX runtime declaration");
+                }
+            }
 
             Set<String> resources = new LinkedHashSet<String>();
             resources.addAll(classPath);
@@ -81,7 +94,7 @@ final class JavaHelperRuntimeManifest {
                 hashes.put(resource, expectedHash);
             }
             return new JavaHelperRuntimeManifest(helperMainClass, minimumJavaVersion,
-                    classPath, modulePath, addModules, hashes);
+                    classPath, modulePath, addModules, hashes, minimumHostJavaFxVersion);
         }
     }
 
@@ -92,6 +105,8 @@ final class JavaHelperRuntimeManifest {
     int getMinimumJavaVersion() {
         return minimumJavaVersion;
     }
+
+    String getMinimumHostJavaFxVersion() { return minimumHostJavaFxVersion; }
 
     List<String> getClassPathResources() {
         return classPathResources;

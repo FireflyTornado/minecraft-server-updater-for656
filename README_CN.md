@@ -363,6 +363,8 @@ server-gui=recommended
 客户端统一使用 `.mc-update/gui-presets/server-<id>.jar`，版本或 JVM 平台变化时在同一路径
 校验并原子替换预设。运行时缓存规则见 [GUI API：运行时清单](GUI_ADAPTER_API_CN.md#72-运行时清单)。
 
+提供完整平台变体时，可在同一个 `generation.gui_preset` 中加上 `shared_runtime`，值为通用轻量包文件名，例如 `fireflytornado-javafx-preset-1.2.4-shared-runtime.jar`。两种归档共用 `id` 和 `version`。BF656 提供兼容的 JavaFX 时通过原 v3 接口下载轻量包，并把它保存在 `.mc-update/gui-presets/shared-runtime/server-<id>.jar`。旧 Agent 继续使用 `variants` 发布的完整包。
+
 #### 版本发布与 CDN
 
 预设内容变化时使用新的版本号和文件名，并保持原 `id`。先上传所需平台包，再更新配置并

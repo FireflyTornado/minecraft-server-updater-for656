@@ -50,12 +50,20 @@ public final class GuiPresetStore {
     private final File presetDirectory;
     private final File selectionFile;
     private final File serverTrustFile;
+    private final boolean sharedRuntime;
 
     /** Bind the store to one configured Minecraft game directory. */
     public GuiPresetStore(String gameDirectory) {
+        this(gameDirectory, false);
+    }
+
+    /** Give launcher-provided runtimes their own preset cache alongside the complete archives. */
+    public GuiPresetStore(String gameDirectory, boolean sharedRuntime) {
         File root = new File(gameDirectory);
         this.configurationDirectory = new File(root, CONFIG_DIRECTORY_NAME);
-        this.presetDirectory = new File(configurationDirectory, PRESET_DIRECTORY_NAME);
+        File presets = new File(configurationDirectory, PRESET_DIRECTORY_NAME);
+        this.presetDirectory = sharedRuntime ? new File(presets, "shared-runtime") : presets;
+        this.sharedRuntime = sharedRuntime;
         this.selectionFile = new File(configurationDirectory, SELECTION_FILE_NAME);
         this.serverTrustFile = new File(configurationDirectory, SERVER_TRUST_FILE_NAME);
     }
@@ -93,7 +101,8 @@ public final class GuiPresetStore {
         for (File archive : archives) {
             File directArchive = resolveDirectPresetArchive(archive);
             GuiPreset preset = directArchive == null ? null : readMetadata(directArchive);
-            if (preset != null && preset.isCompatible()) {
+            if (preset != null && preset.isCompatible()
+                    && (preset.getMinimumHostJavaFxVersion() != null) == sharedRuntime) {
                 presets.add(preset);
             }
         }
@@ -255,6 +264,7 @@ public final class GuiPresetStore {
 
     private void ensureDirectories() throws IOException {
         createDirectory(configurationDirectory);
+        if (sharedRuntime) createDirectory(presetDirectory.getParentFile());
         createDirectory(presetDirectory);
     }
 
@@ -281,7 +291,7 @@ public final class GuiPresetStore {
         }
     }
 
-    static GuiPreset readMetadata(File archive) {
+    public static GuiPreset readMetadata(File archive) {
         try (JarFile jar = new JarFile(archive)) {
             JarEntry metadata = jar.getJarEntry(PRESET_METADATA_PATH);
             if (metadata == null || metadata.getSize() > MAX_METADATA_SIZE) {
@@ -318,10 +328,11 @@ public final class GuiPresetStore {
                     ? GuiPlatform.declared(targetOs, targetArch) : null;
             GuiPreset preset = new GuiPreset(archive, displayName, version, factoryClassName,
                     runtimeKind, runtimeManifestPath);
-            int minimum = runtimeKind == GuiPreset.RuntimeKind.JAVA_HELPER
-                    ? JavaHelperRuntimeManifest.read(preset).getMinimumJavaVersion() : 8;
+            JavaHelperRuntimeManifest runtime = runtimeKind == GuiPreset.RuntimeKind.JAVA_HELPER
+                    ? JavaHelperRuntimeManifest.read(preset) : null;
             return new GuiPreset(archive, displayName, version, factoryClassName,
-                    runtimeKind, runtimeManifestPath, target, minimum);
+                    runtimeKind, runtimeManifestPath, target, runtime == null ? 8 : runtime.getMinimumJavaVersion(),
+                    runtime == null ? null : runtime.getMinimumHostJavaFxVersion());
         } catch (IOException | IllegalArgumentException ignored) {
             return null;
         }

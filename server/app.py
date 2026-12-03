@@ -302,7 +302,8 @@ def api_gui_preset_v3():
         return response
     if descriptor is None or 'variants' not in descriptor:
         abort(404)
-    response = jsonify({key: descriptor[key] for key in ('id', 'version', 'variants')})
+    response = jsonify({key: descriptor[key] for key in ('id', 'version', 'variants', 'shared_runtime')
+                        if key in descriptor})
     response.headers['Cache-Control'] = 'no-store'
     return response
 
@@ -418,7 +419,7 @@ def api_generate():
     response = {'status': 'ok', 'targets': targets, 'output': output}
     if descriptor is not None:
         response['gui_preset'] = {
-            key: descriptor[key] for key in ('id', 'version', 'path', 'sha256', 'size', 'variants')
+            key: descriptor[key] for key in ('id', 'version', 'path', 'sha256', 'size', 'variants', 'shared_runtime')
             if key in descriptor
         }
     return jsonify(response)

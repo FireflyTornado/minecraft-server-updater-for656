@@ -33,9 +33,18 @@ final class JavaHelperRuntimeInstaller {
     private JavaHelperRuntimeInstaller() {
     }
 
-    static PreparedRuntime prepare(GuiPreset preset, File configurationDirectory)
+    static PreparedRuntime prepare(GuiPreset preset, File configurationDirectory, LauncherJavaFxRuntime launcherRuntime)
             throws IOException {
         JavaHelperRuntimeManifest manifest = JavaHelperRuntimeManifest.read(preset);
+        String minimumHostJavaFx = manifest.getMinimumHostJavaFxVersion();
+        if (minimumHostJavaFx != null) {
+            if (launcherRuntime == null || !launcherRuntime.supports(minimumHostJavaFx)) {
+                throw new IOException("Incompatible launcher-provided JavaFX runtime");
+            }
+            return new PreparedRuntime(manifest.getHelperMainClass(), manifest.getMinimumJavaVersion(),
+                    List.of(), launcherRuntime.modulePath(), manifest.getAddModules());
+        }
+        if (launcherRuntime != null) throw new IOException("The launcher requires a shared-runtime preset");
         File cacheRoot = new File(configurationDirectory, RUNTIME_DIRECTORY_NAME);
         ensureDirectory(cacheRoot);
         String archiveHash = sha256(preset.getArchive());

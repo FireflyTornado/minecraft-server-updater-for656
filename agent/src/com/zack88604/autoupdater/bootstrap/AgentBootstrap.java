@@ -14,6 +14,7 @@ import com.zack88604.autoupdater.gui.preset.GuiPreset;
 import com.zack88604.autoupdater.gui.preset.GuiPresetSelection;
 import com.zack88604.autoupdater.gui.preset.GuiPresetStore;
 import com.zack88604.autoupdater.gui.preset.JavaHelperGuiAdapter;
+import com.zack88604.autoupdater.gui.preset.LauncherJavaFxRuntime;
 import com.zack88604.autoupdater.gui.preset.ServerGuiPresetManager;
 import com.zack88604.autoupdater.gui.preset.ServerGuiPresetTrust;
 import com.zack88604.autoupdater.gui.swing.SwingGuiAdapterFactory;
@@ -88,7 +89,7 @@ public final class AgentBootstrap {
         try {
             List<GuiPreset> presets = presetStore.findLoadablePresets();
             GuiPresetSelection selection = presetStore.readDefault(presets);
-            selection = resolveServerPresetSelection(config, presetStore, selection);
+            selection = resolveServerPresetSelection(config, presetStore, selection, null);
             if (selection == null) {
                 selection = SwingGuiPresetChooser.choose(presets);
             }
@@ -100,7 +101,7 @@ public final class AgentBootstrap {
 
             GuiPreset preset = selection.getPreset();
             try {
-                GuiAdapter adapter = createPresetAdapter(preset, context);
+                GuiAdapter adapter = createPresetAdapter(preset, context, null);
                 persistSelection(presetStore, selection);
                 return adapter;
             } catch (IOException | RuntimeException | LinkageError error) {
@@ -123,9 +124,9 @@ public final class AgentBootstrap {
      * remains configured. An unavailable or incompatible server preset falls
      * back to Swing without remembering that fallback as a user preference.</p>
      */
-    private static GuiPresetSelection resolveServerPresetSelection(AgentConfig config,
-                                                                    GuiPresetStore presetStore,
-                                                                    GuiPresetSelection selection)
+    static GuiPresetSelection resolveServerPresetSelection(AgentConfig config, GuiPresetStore presetStore,
+                                                            GuiPresetSelection selection,
+                                                            LauncherJavaFxRuntime launcherRuntime)
             throws IOException {
         ServerGuiMode mode = config.getServerGuiMode();
         if (mode == ServerGuiMode.DISABLED) {
@@ -149,7 +150,7 @@ public final class AgentBootstrap {
         }
 
         ServerGuiPresetManager.Resolution resolution = new ServerGuiPresetManager().resolve(
-                servers, presetStore);
+                servers, presetStore, launcherRuntime);
         ServerGuiPresetManager.InstalledPreset installed = resolution.getInstalled();
         if (installed == null) {
             return mode == ServerGuiMode.REQUIRED || selectedServerPreset || resolution.hasOffer()
@@ -176,7 +177,8 @@ public final class AgentBootstrap {
         return GuiPresetSelection.preset(installed.getPreset(), true);
     }
 
-    private static GuiAdapter createPresetAdapter(GuiPreset preset, GuiAdapterContext context)
+    static GuiAdapter createPresetAdapter(GuiPreset preset, GuiAdapterContext context,
+                                          LauncherJavaFxRuntime launcherRuntime)
             throws IOException {
         if (!preset.isCompatible()) throw new IOException("Incompatible GUI preset platform or Java version");
         ExternalGuiAdapterFactoryLoader loader = new ExternalGuiAdapterFactoryLoader();
@@ -184,7 +186,7 @@ public final class AgentBootstrap {
             JavaHelperGuiPresetFactory factory = loader.loadJavaHelper(preset);
             JavaHelperLaunchSpec launchSpec = Objects.requireNonNull(factory.create(context),
                     "JavaHelperGuiPresetFactory returned null launch specification");
-            return new JavaHelperGuiAdapter(preset, context, launchSpec);
+            return new JavaHelperGuiAdapter(preset, context, launchSpec, launcherRuntime);
         }
         GuiAdapterFactory factory = loader.load(preset);
         return Objects.requireNonNull(factory.create(context),
