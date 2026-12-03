@@ -9,6 +9,8 @@ import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.BiPredicate;
 
 /**
  * Retrieves and installs a server GUI preset before UI creation.
@@ -42,6 +44,12 @@ public final class ServerGuiPresetManager {
     }
 
     public Resolution resolve(List<String> serverUrls, GuiPresetStore store) {
+        return resolve(serverUrls, store, (offer, serverUrl) -> true);
+    }
+
+    /** Approves one publication before downloading its matching archive. */
+    public Resolution resolve(List<String> serverUrls, GuiPresetStore store,
+                              BiPredicate<ServerGuiPresetOffer, String> approve) {
         boolean offerPresent = false;
         if (serverUrls == null) {
             return new Resolution(null, false);
@@ -71,6 +79,9 @@ public final class ServerGuiPresetManager {
                 continue;
             }
 
+            if (!approve.test(offer, response.getServerUrl())) {
+                return new Resolution(null, true);
+            }
             InstalledPreset installed = installFromResponse(response, offer, store);
             if (installed != null) {
                 return new Resolution(installed, true);
@@ -118,7 +129,7 @@ public final class ServerGuiPresetManager {
         GuiPreset preset = GuiPresetStore.readMetadata(archive);
         if (preset == null || !preset.isCompatible()) return null;
         if (offer.getPlatform() != null
-                && (!offer.getPlatform().equals(preset.getTargetPlatform())
+                && (!Objects.equals(offer.getPlatform(), preset.getTargetPlatform())
                     || offer.getMinimumJavaVersion() != preset.getMinimumJavaVersion()
                     || !offer.getVersion().equals(preset.getVersion()))) {
             return null;
@@ -130,7 +141,6 @@ public final class ServerGuiPresetManager {
     public static final class Resolution {
         private final InstalledPreset installed;
         private final boolean offerPresent;
-
         private Resolution(InstalledPreset installed, boolean offerPresent) {
             this.installed = installed;
             this.offerPresent = offerPresent;

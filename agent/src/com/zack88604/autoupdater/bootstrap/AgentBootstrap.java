@@ -73,7 +73,8 @@ public final class AgentBootstrap {
         }
     }
 
-    private static GuiAdapter createGuiAdapter(AgentConfig config) {
+    /** Selects an optional preset for either entry point. */
+    static GuiAdapter createGuiAdapter(AgentConfig config) {
         GuiPresetStore presetStore = new GuiPresetStore(config.getGameDir());
         GuiAdapterContext context = new GuiAdapterContext(config.getGameDir(),
                 presetStore.getConfigurationDirectory().getAbsolutePath(), config.isDebug());
@@ -88,7 +89,27 @@ public final class AgentBootstrap {
         try {
             List<GuiPreset> presets = presetStore.findLoadablePresets();
             GuiPresetSelection selection = presetStore.readDefault(presets);
-            selection = resolveServerPresetSelection(config, presetStore, selection);
+            ServerGuiMode mode = config.getServerGuiMode();
+            if (mode != ServerGuiMode.DISABLED) {
+                List<String> servers = parseServerList(config.getServer());
+                ServerGuiPresetTrust trust = presetStore.readServerTrust();
+                boolean selectedServer = presetStore.isServerPresetSelection(selection, trust);
+                if (selectedServer && trust != null && !servers.contains(trust.getServerUrl())) {
+                    return createBuiltInAdapter(context);
+                }
+                if (mode == ServerGuiMode.REQUIRED || selection == null || selectedServer) {
+                    ServerGuiPresetManager.Resolution remote = new ServerGuiPresetManager().resolve(
+                            servers, presetStore, (offer, url) ->
+                                    (trust != null && trust.matches(offer, url))
+                                            || SwingGuiPresetChooser.confirmServerPreset(offer, url));
+                    if (remote.getInstalled() != null) {
+                        return createServerPresetAdapter(remote.getInstalled(), presetStore, context);
+                    }
+                    if (mode == ServerGuiMode.REQUIRED || selectedServer || remote.hasOffer()) {
+                        return createBuiltInAdapter(context);
+                    }
+                }
+            }
             if (selection == null) {
                 selection = SwingGuiPresetChooser.choose(presets);
             }
@@ -115,69 +136,31 @@ public final class AgentBootstrap {
         }
     }
 
-    /**
-     * Resolve an optional server preset before any external GUI classes load.
-     *
-     * <p>A remembered local Swing or local-preset selection wins in recommended
-     * mode. A remembered server preset is refreshed when its originating server
-     * remains configured. An unavailable or incompatible server preset falls
-     * back to Swing without remembering that fallback as a user preference.</p>
-     */
-    private static GuiPresetSelection resolveServerPresetSelection(AgentConfig config,
-                                                                    GuiPresetStore presetStore,
-                                                                    GuiPresetSelection selection)
-            throws IOException {
-        ServerGuiMode mode = config.getServerGuiMode();
-        if (mode == ServerGuiMode.DISABLED) {
-            return selection;
-        }
-
-        List<String> servers = parseServerList(config.getServer());
-        ServerGuiPresetTrust trust = presetStore.readServerTrust();
-        boolean selectedServerPreset = presetStore.isServerPresetSelection(selection, trust);
-        if (selectedServerPreset && trust != null && !servers.contains(trust.getServerUrl())) {
-            // A cached server archive is never carried over to a different configured server.
-            return GuiPresetSelection.swing(false);
-        }
-        if (selectedServerPreset && trust == null) {
-            // Migrate old key-bound records by requiring a fresh server approval.
-            selection = null;
-        }
-        if (mode == ServerGuiMode.RECOMMENDED && selection != null
-                && !selectedServerPreset) {
-            return selection;
-        }
-
-        ServerGuiPresetManager.Resolution resolution = new ServerGuiPresetManager().resolve(
-                servers, presetStore);
-        ServerGuiPresetManager.InstalledPreset installed = resolution.getInstalled();
-        if (installed == null) {
-            return mode == ServerGuiMode.REQUIRED || selectedServerPreset || resolution.hasOffer()
-                    ? GuiPresetSelection.swing(false) : selection;
-        }
-
-        boolean trusted = trust != null
-                && trust.matches(installed.getOffer(), installed.getServerUrl());
-        if (!trusted) {
-            if (!SwingGuiPresetChooser.confirmServerPreset(installed.getOffer(),
-                    installed.getServerUrl())) {
-                return mode == ServerGuiMode.REQUIRED || selection == null
-                        ? GuiPresetSelection.swing(false) : selection;
-            }
-        }
-        // Approval is for URL + preset id. Update the cached filename separately
-        // when migrating a legacy selection or changing JVM platform.
+    /** Starts the approved server preset and remembers it only when initialization succeeds. */
+    private static GuiAdapter createServerPresetAdapter(ServerGuiPresetManager.InstalledPreset installed,
+                                                        GuiPresetStore presetStore, GuiAdapterContext context) {
+        boolean remember = true;
         try {
             presetStore.saveServerTrust(installed.toTrustRecord());
         } catch (IOException error) {
             System.err.println("Unable to save server GUI trust: " + error.getMessage());
-            return GuiPresetSelection.preset(installed.getPreset(), false);
+            remember = false;
         }
-        return GuiPresetSelection.preset(installed.getPreset(), true);
+        GuiPreset preset = installed.getPreset();
+        try {
+            GuiAdapter adapter = createPresetAdapter(preset, context);
+            persistSelection(presetStore, GuiPresetSelection.preset(preset, remember));
+            return adapter;
+        } catch (IOException | RuntimeException | LinkageError error) {
+            System.err.println("[GUI preset] Could not start " + preset.getSelectionLabel() + ": " + error.getMessage());
+        }
+
+        clearSelection(presetStore);
+        SwingGuiPresetChooser.showLoadFailure(preset);
+        return createBuiltInAdapter(context);
     }
 
-    private static GuiAdapter createPresetAdapter(GuiPreset preset, GuiAdapterContext context)
-            throws IOException {
+    private static GuiAdapter createPresetAdapter(GuiPreset preset, GuiAdapterContext context) throws IOException {
         if (!preset.isCompatible()) throw new IOException("Incompatible GUI preset platform or Java version");
         ExternalGuiAdapterFactoryLoader loader = new ExternalGuiAdapterFactoryLoader();
         if (preset.usesJavaHelperRuntime()) {
@@ -229,7 +212,7 @@ public final class AgentBootstrap {
     }
 
     /** Parse comma-separated server URLs with the legacy normalization rules. */
-    private static List<String> parseServerList(String raw) {
+    static List<String> parseServerList(String raw) {
         List<String> servers = new ArrayList<>();
         if (raw == null || raw.trim().isEmpty()) {
             return servers;

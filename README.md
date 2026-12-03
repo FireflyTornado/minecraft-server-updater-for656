@@ -6,6 +6,12 @@
 - [GUI Adapter API](GUI_ADAPTER_API.md) — build a custom GUI preset.
 - [GUI Adapter API（中文）](GUI_ADAPTER_API_CN.md)
 
+## HMCL-BF656 integration
+
+- **Standalone updater.** When enabled for an instance, BF656 selects and caches the core using the signed `/api/v3/manifest`, then runs `UpdateAgent_core.jar` with `--config` and `--game-dir` before starting Minecraft. [HMCL-BF656](https://github.com/FireflyTornado/HMCL-BF656)
+- **Startup and fallback.** The core emits `BF656_UPDATER_READY` after initializing its update window. BF656 can try a previous core if the candidate exits before that signal. Exit codes `0` (synchronized) and `2` (verified skip) let the launcher continue.
+- **Optional GUI presets.** The core keeps the existing `server-gui` selection rules. The server can offer complete platform packages through `/api/v3/gui-preset`. The core uses the matching package or falls back to Swing.
+
 ## Documentation map
 
 | File | Audience | Purpose |
@@ -103,8 +109,6 @@ agent\setup-agent.bat C:\path\to\instance http://your-server:25565 BASE64_X509_E
 
 The setup script writes server configuration to `mc-update.properties` in the game directory and appends `-javaagent:<path>/UpdateAgent.jar` to the launcher's JVM arguments.
 
-Before starting the updater, the core checks the full SHA-256 of the launcher JAR that called it. It accepts the launcher built with that core or the original launcher shipped in the server pack. Use the two JARs from the same build for other installations. A failed integrity check stops the JVM before Minecraft starts.
-
 Runtime files owned by the updater:
 
 ```text
@@ -116,6 +120,16 @@ Runtime files owned by the updater:
     ├── gui-presets/                      # local and server-downloaded preset JARs
     └── gui-runtimes/                     # verified V2 helper runtime extraction
 ```
+
+### Run instance synchronization in a separate process
+
+```text
+java -jar UpdateAgent_core.jar --config "<game directory>/mc-update.properties" --game-dir "<game directory>"
+```
+
+Use Java 17 or later. BF656 reads the configuration from the game run directory. The file is required and must specify `server`. The standalone entry point follows the same GUI preset selection rules as agent mode and uses Swing as the fallback. The caller manages core versions. Exit code `0` means synchronization succeeded. Stopping the update rolls back the current changes and returns `2` if the signed cache and local files pass verification. Exit code `1` means failure, and BF656 also recognizes the cancellation code `3` from older cores. The caller starts the game only after receiving `0` or `2`.
+
+The build scripts package the core with `BF656-Updater-Protocol: 1` in its JAR manifest. A core with this attribute writes `BF656_UPDATER_READY` to stdout after initializing the standalone window and before starting resource synchronization. BF656 can use this marker to switch to a new core and can try its previous core if the candidate exits before the marker. Publish the JAR through the existing `/api/agent` route and regenerate the signed `/api/v3/manifest` so its `agent` entry describes the new file.
 
 ## Signed-manifest setup
 

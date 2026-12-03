@@ -3,6 +3,9 @@ package com.zack88604.autoupdater.config;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Properties;
@@ -57,6 +60,21 @@ public final class AgentConfig {
     public static AgentConfig resolve(String agentArguments) {
         return resolve(agentArguments, System.getProperties(),
                 System.getProperty("user.dir", "."), null);
+    }
+
+    /** Read launcher-provided instance configuration without JVM or server defaults. */
+    public static AgentConfig loadStandalone(Path configurationFile, Path gameDirectory) throws IOException {
+        if (!Files.isRegularFile(configurationFile)) {
+            throw new IOException("Missing instance configuration: " + configurationFile);
+        }
+        Properties settings = new Properties();
+        try (InputStream input = Files.newInputStream(configurationFile)) {
+            settings.load(input);
+        }
+        if (settings.getProperty("server", "").isBlank()) {
+            throw new IOException("No update server configured in " + configurationFile);
+        }
+        return resolve(null, new Properties(), gameDirectory.toString(), settings);
     }
 
     /**

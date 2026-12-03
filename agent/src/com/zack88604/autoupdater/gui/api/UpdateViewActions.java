@@ -26,6 +26,11 @@ public interface UpdateViewActions {
     /** The user confirmed that the updater window should close. */
     void requestClose();
 
+    /** Compatibility entry point for a confirmed request to close the update window. */
+    default void requestCancelUpdate() {
+        requestClose();
+    }
+
     /**
      * Ask the controller to skip a failed update safely.
      *

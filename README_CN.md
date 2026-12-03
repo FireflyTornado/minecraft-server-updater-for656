@@ -6,6 +6,12 @@
 - [GUI Adapter API](GUI_ADAPTER_API.md)
 - [GUI Adapter API 中文说明](GUI_ADAPTER_API_CN.md) — 开发自定义 GUI 预设。
 
+## 与 HMCL-BF656 的集成
+
+- **独立运行。** 启用实例更新器后，BF656 根据 `/api/v3/manifest` 的签名清单选择并缓存核心，再通过 `--config` 和 `--game-dir` 调用 `UpdateAgent_core.jar`，在 Minecraft 启动前同步资源。 [HMCL-BF656](https://github.com/FireflyTornado/HMCL-BF656)
+- **就绪与回退。** 核心在更新窗口初始化后输出 `BF656_UPDATER_READY`。候选核心在此之前退出时，BF656 可以回退到上一版。核心以 `0`（同步成功）或 `2`（跳过且校验通过）退出时，启动器继续启动游戏。
+- **可选预设。** 核心沿用原有 `server-gui` 选择规则。服务端可通过 `/api/v3/gui-preset` 发布完整平台包。核心使用匹配的平台包，无法加载时回退到 Swing。
+
 ## 文档索引
 
 | 文件 | 面向对象 | 作用 |
@@ -103,8 +109,6 @@ agent\setup-agent.bat C:\path\to\instance http://your-server:25565 BASE64_X509_E
 
 安装脚本会将服务器配置写入游戏目录下的 `mc-update.properties`，并向启动器 JVM 参数追加 `-javaagent:<path>/UpdateAgent.jar`。
 
-核心在执行更新逻辑前校验调用它的外壳 JAR 的完整 SHA-256，只接受同批构建的外壳或旧整合包随附的原版外壳。整合包之外的安装请配套使用同批构建的两个 JAR。外壳校验失败时，JVM 会在 Minecraft 启动前终止。
-
 更新器拥有的运行时文件：
 
 ```text
@@ -116,6 +120,16 @@ agent\setup-agent.bat C:\path\to\instance http://your-server:25565 BASE64_X509_E
     ├── gui-presets/                      # 本地及服务端下载的预设 JAR
     └── gui-runtimes/                     # 已校验的 V2 helper 运行时解压目录
 ```
+
+### 作为独立进程同步实例
+
+```text
+java -jar UpdateAgent_core.jar --config "<游戏运行目录>/mc-update.properties" --game-dir "<游戏运行目录>"
+```
+
+使用 Java 17+。BF656 从游戏运行目录读取配置文件。该文件必需，且须填写 `server`。独立入口沿用 agent 模式的预设选择规则，以 Swing 作为回退。核心版本由调用方管理。退出码 `0` 表示同步成功。停止更新时先回滚本轮改动，签名缓存和本地文件校验通过后返回 `2`。`1` 表示失败，BF656 也识别旧核心的取消退出码 `3`。调用方只在收到 `0` 或 `2` 时启动游戏。
+
+构建脚本会在核心 JAR 的清单中写入 `BF656-Updater-Protocol: 1`。带此属性的核心会在独立窗口初始化完成、开始同步资源前向标准输出写入 `BF656_UPDATER_READY`。BF656 在收到标记后切换至新核心。如果候选核心在发出标记前退出，启动器可试用上一版。发布时沿用 `/api/agent`，并重新生成已签名的 `/api/v3/manifest`，让其中的 `agent` 条目与新 JAR 一致。
 
 ## 签名清单配置
 
@@ -342,8 +356,8 @@ server-gui=recommended
 
 `disabled`（默认）不查询服务端预设；`recommended` 尊重已记住的本地选择，并刷新已选中的
 服务器预设；`required` 优先使用服务器预设。显式配置的 `gui-adapter` 始终优先。
-首次加载每个 `服务器 URL + 预设 id` 身份都需要用户批准，版本或平台变化不改变该身份。
-没有兼容包、下载校验失败或 helper 启动失败时回退 Swing，自动回退不保存为用户的默认偏好。
+首次使用每个 `服务器 URL + 预设 id` 身份都需要用户批准，版本或平台变化不改变该身份。
+没有可用的兼容归档，或所有可用归档的校验或 helper 启动均失败时，回退 Swing。自动回退不保存为用户的默认偏好。
 
 | 客户端 / 服务端能力 | 行为 |
 |--------------------|------|
@@ -354,6 +368,8 @@ server-gui=recommended
 
 客户端统一使用 `.mc-update/gui-presets/server-<id>.jar`，版本或 JVM 平台变化时在同一路径
 校验并原子替换预设。运行时缓存规则见 [GUI API：运行时清单](GUI_ADAPTER_API_CN.md#72-运行时清单)。
+
+BF656 沿用原界面选择器。未安装或选用 preset 时使用 Swing。也可把兼容的 preset JAR 放入 `.mc-update/gui-presets/`，再通过选择器启用。
 
 #### 版本发布与 CDN
 

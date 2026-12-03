@@ -11,6 +11,7 @@ import com.zack88604.autoupdater.gui.api.UpdateViewActions;
 import java.io.IOException;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
+import java.util.function.Consumer;
 
 /**
  * Application-flow controller for one update session.
@@ -18,14 +19,20 @@ import java.util.concurrent.CountDownLatch;
  * <p>The controller runs {@link UpdateService} away from the UI thread,
  * reduces every business event to an immutable {@link UpdateUiState}, and
  * renders snapshots through a toolkit-neutral {@link GuiAdapter}. It owns
- * lifecycle decisions such as releasing the launch latch and handling close
+ * lifecycle decisions such as reporting completion and handling close
  * actions; file, HTTP, and manifest work remain in {@link UpdateService}.</p>
  */
 public final class UpdateController implements UpdateViewActions {
 
+    /** One terminal result from a launcher-managed update session. */
+    public enum Outcome {
+        SUCCESS, SKIPPED_VERIFIED, CANCELLED, FAILED
+    }
+
     private final UpdateService service;
     private final GuiAdapter guiAdapter;
-    private final CountDownLatch launchLatch;
+    private final Consumer<Outcome> completion;
+    private final boolean standalone;
     private CountDownLatch workerFinished = new CountDownLatch(1);
     private final boolean debug;
     private UpdateExecutionControl executionControl = new UpdateExecutionControl();
@@ -43,25 +50,65 @@ public final class UpdateController implements UpdateViewActions {
 
     public UpdateController(UpdateService service, GuiAdapter guiAdapter,
                             CountDownLatch launchLatch, boolean debug) {
+        this(service, guiAdapter, agentCompletion(launchLatch), debug, false);
+    }
+
+    /** Report the result to a host that owns game startup. */
+    public UpdateController(UpdateService service, GuiAdapter guiAdapter, Consumer<Outcome> completion) {
+        this(service, guiAdapter, completion, false, true);
+    }
+
+    private UpdateController(UpdateService service, GuiAdapter guiAdapter,
+                             Consumer<Outcome> completion, boolean debug, boolean standalone) {
         this.service = Objects.requireNonNull(service, "service");
         this.guiAdapter = Objects.requireNonNull(guiAdapter, "guiAdapter");
-        this.launchLatch = Objects.requireNonNull(launchLatch, "launchLatch");
+        this.completion = Objects.requireNonNull(completion, "completion");
         this.debug = debug;
+        this.standalone = standalone;
         stateRenderer = new LatestStateRenderer(guiAdapter.dispatcher(), this::renderState);
     }
 
+    private static Consumer<Outcome> agentCompletion(CountDownLatch launchLatch) {
+        Objects.requireNonNull(launchLatch, "launchLatch");
+        return outcome -> {
+            if (outcome == Outcome.SUCCESS || outcome == Outcome.SKIPPED_VERIFIED) {
+                launchLatch.countDown();
+            } else {
+                System.exit(1);
+            }
+        };
+    }
+
     /** Create, open, and begin driving the update view exactly once. */
-    public synchronized void start() {
+    public void start() {
+        start(() -> { });
+    }
+
+    /** Notify a standalone host after opening the view and before starting synchronization. */
+    public synchronized void start(Runnable onReady) {
+        Objects.requireNonNull(onReady, "onReady");
         if (started) {
             throw new IllegalStateException("Update controller has already started");
         }
         started = true;
         guiAdapter.dispatcher().dispatch(() -> {
-            UpdateView created = guiAdapter.create(this);
-            view = Objects.requireNonNull(created, "GuiAdapter returned null view");
-            created.open();
-            created.render(snapshot());
-            startWorker();
+            try {
+                UpdateView created = guiAdapter.create(this);
+                view = Objects.requireNonNull(created, "GuiAdapter returned null view");
+                created.open();
+                created.render(snapshot());
+                onReady.run();
+                startWorker();
+            } catch (RuntimeException | Error error) {
+                if (!standalone) {
+                    throw error;
+                }
+                error.printStackTrace(System.err);
+                workerFinished.countDown();
+                if (markCloseRequested(false)) {
+                    finish(Outcome.FAILED, false);
+                }
+            }
         });
     }
 
@@ -72,15 +119,11 @@ public final class UpdateController implements UpdateViewActions {
 
     @Override
     public void beginCloseConfirmation() {
-        if (closePolicy != ClosePolicy.CONFIRM) {
-            return;
-        }
         synchronized (closeLock) {
-            if (closeRequested || retryRequested || confirmationPaused) {
-                return;
+            if (closePolicy == ClosePolicy.CONFIRM && !closeRequested && !retryRequested
+                    && !confirmationPaused && executionControl.tryPause()) {
+                confirmationPaused = true;
             }
-            confirmationPaused = true;
-            executionControl.pause();
         }
     }
 
@@ -92,39 +135,15 @@ public final class UpdateController implements UpdateViewActions {
             }
             confirmationPaused = false;
             executionControl.resume();
+            if (standalone && closePolicy == ClosePolicy.ALLOW) {
+                finishStandaloneSuccess();
+            }
         }
     }
 
     @Override
     public void requestClose() {
-        synchronized (closeLock) {
-            ClosePolicy currentClosePolicy = closePolicy;
-            if (currentClosePolicy == ClosePolicy.EXIT_FAILURE) {
-                if (markCloseRequested(false)) {
-                    exitAfterFailure();
-                }
-                return;
-            }
-
-            if (currentClosePolicy == ClosePolicy.SKIP_OR_EXIT) {
-                if (markCloseRequested(false)) {
-                    exitAfterFailure();
-                }
-                return;
-            }
-
-            if (currentClosePolicy == ClosePolicy.CONFIRM) {
-                if (markCloseRequested(true)) {
-                    rollbackThenVerifyCachedManifestAndLaunch(false);
-                }
-                return;
-            }
-
-            if (markCloseRequested(false)) {
-                launchLatch.countDown();
-                closeView();
-            }
-        }
+        handleWindowClose(false);
     }
 
     @Override
@@ -187,66 +206,61 @@ public final class UpdateController implements UpdateViewActions {
 
     @Override
     public void notifyWindowClosed() {
+        handleWindowClose(true);
+    }
+
+    private void handleWindowClose(boolean viewAlreadyClosed) {
         synchronized (closeLock) {
             ClosePolicy currentClosePolicy = closePolicy;
-            if (currentClosePolicy == ClosePolicy.EXIT_FAILURE) {
+            if (currentClosePolicy == ClosePolicy.EXIT_FAILURE || currentClosePolicy == ClosePolicy.SKIP_OR_EXIT) {
                 if (markCloseRequested(false)) {
-                    exitAfterFailure();
-                }
-                return;
-            }
-
-            if (currentClosePolicy == ClosePolicy.SKIP_OR_EXIT) {
-                if (markCloseRequested(false)) {
-                    exitAfterFailure();
+                    finishAfterFailure(viewAlreadyClosed);
                 }
                 return;
             }
 
             if (currentClosePolicy == ClosePolicy.CONFIRM) {
                 if (markCloseRequested(true)) {
-                    rollbackThenVerifyCachedManifestAndLaunch(true);
+                    rollbackThenVerifyCachedManifestAndLaunch(viewAlreadyClosed);
                 }
                 return;
             }
 
             if (markCloseRequested(false)) {
-                launchLatch.countDown();
+                finish(Outcome.SUCCESS, viewAlreadyClosed);
             }
         }
     }
 
     private boolean markCloseRequested(boolean cancelUpdate) {
         synchronized (closeLock) {
-            if (closeRequested || retryRequested) {
+            if (closeRequested || retryRequested || (cancelUpdate && !executionControl.tryCancel())) {
                 return false;
             }
             closeRequested = true;
             confirmationPaused = false;
-            if (cancelUpdate) {
-                executionControl.cancel();
-            } else {
+            if (!cancelUpdate) {
                 executionControl.resume();
             }
             return true;
         }
     }
 
-    private void exitAfterFailure() {
+    private void finishAfterFailure(boolean viewAlreadyClosed) {
         final CountDownLatch finished = workerFinished;
-        Thread exit = new Thread(() -> {
+        Thread workerExit = new Thread(() -> {
             try {
                 finished.await();
                 service.discardFailedUpdate();
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
             } catch (IOException exception) {
-                exception.printStackTrace();
+                exception.printStackTrace(System.err);
             }
-            System.exit(1);
-        }, "update-failure-exit");
-        exit.setDaemon(true);
-        exit.start();
+            finish(Outcome.FAILED, viewAlreadyClosed);
+        }, "update-finish");
+        workerExit.setDaemon(true);
+        workerExit.start();
     }
 
     private void rollbackThenVerifyCachedManifestAndLaunch(boolean viewAlreadyClosed) {
@@ -256,10 +270,7 @@ public final class UpdateController implements UpdateViewActions {
                 finished.await();
                 service.rollbackCancelledUpdate();
                 service.verifyCachedManifest(this::onUpdateEvent);
-                launchLatch.countDown();
-                if (!viewAlreadyClosed) {
-                    closeView();
-                }
+                finish(Outcome.SKIPPED_VERIFIED, viewAlreadyClosed);
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
                 handleSkipFailure(exception, viewAlreadyClosed);
@@ -274,7 +285,7 @@ public final class UpdateController implements UpdateViewActions {
     private void handleSkipFailure(Throwable cause, boolean viewAlreadyClosed) {
         if (viewAlreadyClosed) {
             cause.printStackTrace();
-            System.exit(1);
+            finish(Outcome.FAILED, true);
             return;
         }
         synchronized (closeLock) {
@@ -340,14 +351,45 @@ public final class UpdateController implements UpdateViewActions {
             return;
         }
         if (debug) {
-            launchLatch.countDown();
+            completion.accept(Outcome.SUCCESS);
             return;
         }
         long delayMillis = result.getUpdatedFiles() > 0 ? 2000 : 1000;
         delayThen(delayMillis, () -> {
-            launchLatch.countDown();
-            closeView();
+            if (standalone) {
+                finishStandaloneSuccess();
+            } else {
+                finish(Outcome.SUCCESS, false);
+            }
         });
+    }
+
+    private void finishStandaloneSuccess() {
+        synchronized (closeLock) {
+            if (!confirmationPaused && markCloseRequested(false)) {
+                finish(Outcome.SUCCESS, false);
+            }
+        }
+    }
+
+    private void finish(Outcome outcome, boolean viewAlreadyClosed) {
+        if (viewAlreadyClosed || !standalone) {
+            completion.accept(outcome);
+        }
+        if (!viewAlreadyClosed) {
+            guiAdapter.dispatcher().dispatch(() -> {
+                try {
+                    UpdateView target = view;
+                    if (target != null) {
+                        target.close();
+                    }
+                } finally {
+                    if (standalone) {
+                        completion.accept(outcome);
+                    }
+                }
+            });
+        }
     }
 
     private static UpdateErrorCode classifyError(Throwable cause) {
@@ -399,15 +441,6 @@ public final class UpdateController implements UpdateViewActions {
         synchronized (stateLock) {
             return state;
         }
-    }
-
-    private void closeView() {
-        guiAdapter.dispatcher().dispatch(() -> {
-            UpdateView target = view;
-            if (target != null) {
-                target.close();
-            }
-        });
     }
 
     private static void delayThen(long delayMillis, Runnable action) {

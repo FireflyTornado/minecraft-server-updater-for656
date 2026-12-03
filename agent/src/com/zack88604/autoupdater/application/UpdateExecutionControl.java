@@ -8,12 +8,20 @@ public final class UpdateExecutionControl {
 
     private boolean paused;
     private boolean cancelled;
+    private boolean committing;
 
     /** Stop progress at the next cooperative checkpoint. */
-    public synchronized void pause() {
-        if (!cancelled) {
-            paused = true;
+    public void pause() {
+        tryPause();
+    }
+
+    /** Return whether an update can still pause for confirmation. */
+    public synchronized boolean tryPause() {
+        if (cancelled || committing) {
+            return false;
         }
+        paused = true;
+        return true;
     }
 
     /** Allow a paused update to continue. */
@@ -23,10 +31,25 @@ public final class UpdateExecutionControl {
     }
 
     /** Prevent future work and release any paused worker. */
-    public synchronized void cancel() {
+    public void cancel() {
+        tryCancel();
+    }
+
+    /** Accept cancellation only while the worker can still roll back the update. */
+    public synchronized boolean tryCancel() {
+        if (committing) {
+            return false;
+        }
         cancelled = true;
         paused = false;
         notifyAll();
+        return true;
+    }
+
+    /** Claim the commit boundary before publishing any irreversible change. */
+    synchronized void beginCommit() {
+        checkpoint();
+        committing = true;
     }
 
     /** Return whether cancellation has been requested. */

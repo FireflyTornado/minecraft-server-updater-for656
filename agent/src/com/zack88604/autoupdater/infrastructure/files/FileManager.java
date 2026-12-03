@@ -7,6 +7,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.HashSet;
@@ -20,13 +21,24 @@ import java.util.function.Consumer;
 public final class FileManager {
 
     private final File gameDirectory;
+    private final List<Path> protectedPaths;
 
     public FileManager(File gameDirectory) {
+        this(gameDirectory, List.of());
+    }
+
+    public FileManager(File gameDirectory, List<Path> protectedPaths) {
         this.gameDirectory = gameDirectory;
+        this.protectedPaths = List.copyOf(protectedPaths);
     }
 
     /** Resolve a manifest path only when it remains inside the managed game directory. */
     public File resolveManagedFile(String relativePath) {
+        return resolveManifestFile(relativePath, null);
+    }
+
+    /** Allow an explicit manifest entry for the active configuration, while keeping it protected during cleanup. */
+    public File resolveManifestFile(String relativePath, Path configurationFile) {
         if (relativePath == null || relativePath.isEmpty()) {
             return null;
         }
@@ -41,12 +53,29 @@ public final class FileManager {
         }
         try {
             File base = gameDirectory.getCanonicalFile();
-            File target = new File(base, path.replace('/', File.separatorChar))
-                    .getCanonicalFile();
-            return target.toPath().startsWith(base.toPath()) ? target : null;
+            File candidate = new File(base, path.replace('/', File.separatorChar));
+            File target = candidate.getCanonicalFile();
+            Path candidatePath = candidate.toPath().normalize();
+            Path targetPath = target.toPath();
+            Path allowedPath = configurationFile != null && configurationFile.equals(candidatePath)
+                    && configurationFile.equals(targetPath) ? configurationFile : null;
+            if (!targetPath.startsWith(base.toPath())
+                    || isProtected(candidatePath, allowedPath) || isProtected(targetPath, allowedPath)) {
+                return null;
+            }
+            return target;
         } catch (IOException | SecurityException e) {
             return null;
         }
+    }
+
+    private boolean isProtected(Path path, Path allowedPath) {
+        for (Path protectedPath : protectedPaths) {
+            if (!protectedPath.equals(allowedPath) && path.startsWith(protectedPath)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Return the file SHA-256 in lowercase hexadecimal, or null if unreadable. */
@@ -189,8 +218,10 @@ public final class FileManager {
         for (File child : children) {
             checkpoint.run();
             if (child.isDirectory()) {
-                deleteStaleInDirectory(child, manifestSet, excludedPaths, log,
-                        checkpoint, transaction);
+                if (canClean(child)) {
+                    deleteStaleInDirectory(child, manifestSet, excludedPaths, log,
+                            checkpoint, transaction);
+                }
             } else if (child.isFile() && !child.getName().startsWith(".")) {
                 String relativePath = child.getAbsolutePath()
                         .substring(gameDirectory.getAbsolutePath().length() + 1)
@@ -199,11 +230,21 @@ public final class FileManager {
                     log.accept("  [SKIP]  " + relativePath + " (excluded)");
                     continue;
                 }
-                if (!manifestSet.contains(relativePath)) {
+                if (!manifestSet.contains(relativePath) && canClean(child)) {
                     deleteStaleFile(child, relativePath, log, transaction);
                 }
             }
         }
+    }
+
+    // A retained file needs only the manifest lookup. Check boundaries before traversing or deleting.
+    private boolean canClean(File file) {
+        if (protectedPaths.isEmpty()) {
+            return true;
+        }
+        Path path = file.toPath();
+        return !Files.isSymbolicLink(path)
+                && resolveManagedFile(gameDirectory.toPath().relativize(path).toString()) != null;
     }
 
     private static void deleteStaleFile(File file, String relativePath, Consumer<String> log,

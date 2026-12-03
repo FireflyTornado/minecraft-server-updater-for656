@@ -152,6 +152,9 @@ final class SwingUpdateView implements UpdateView {
     }
 
     private void requestWindowClose() {
+        if (UpdateUiState.FINALIZING_STATUS.equals(currentState.getStatus())) {
+            return;
+        }
         if (currentState.getClosePolicy() == ClosePolicy.CONFIRM) {
             actions.beginCloseConfirmation();
             int choice = JOptionPane.showConfirmDialog(frame,
