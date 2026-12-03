@@ -14,7 +14,6 @@ import com.zack88604.autoupdater.gui.preset.GuiPreset;
 import com.zack88604.autoupdater.gui.preset.GuiPresetSelection;
 import com.zack88604.autoupdater.gui.preset.GuiPresetStore;
 import com.zack88604.autoupdater.gui.preset.JavaHelperGuiAdapter;
-import com.zack88604.autoupdater.gui.preset.LauncherJavaFxRuntime;
 import com.zack88604.autoupdater.gui.preset.ServerGuiPresetManager;
 import com.zack88604.autoupdater.gui.preset.ServerGuiPresetTrust;
 import com.zack88604.autoupdater.gui.swing.SwingGuiAdapterFactory;
@@ -63,7 +62,7 @@ public final class AgentBootstrap {
                 parseServerList(config.getServer()), config.getManifestPublicKey(), config.getManifestKeyId(),
                 config.getDownloadSettings());
         UpdateController controller = new UpdateController(service,
-                createGuiAdapter(config, null),
+                createGuiAdapter(config),
                 launchLatch, config.isDebug());
         controller.start();
 
@@ -75,7 +74,7 @@ public final class AgentBootstrap {
     }
 
     /** Selects an optional preset for either entry point. */
-    static GuiAdapter createGuiAdapter(AgentConfig config, LauncherJavaFxRuntime launcherRuntime) {
+    static GuiAdapter createGuiAdapter(AgentConfig config) {
         GuiPresetStore presetStore = new GuiPresetStore(config.getGameDir());
         GuiAdapterContext context = new GuiAdapterContext(config.getGameDir(),
                 presetStore.getConfigurationDirectory().getAbsolutePath(), config.isDebug());
@@ -88,8 +87,8 @@ public final class AgentBootstrap {
         }
 
         try {
-            List<GuiPreset> presets = presetStore.findLoadablePresets(launcherRuntime);
-            GuiPresetSelection selection = presetStore.readDefault(presets, launcherRuntime);
+            List<GuiPreset> presets = presetStore.findLoadablePresets();
+            GuiPresetSelection selection = presetStore.readDefault(presets);
             ServerGuiMode mode = config.getServerGuiMode();
             if (mode != ServerGuiMode.DISABLED) {
                 List<String> servers = parseServerList(config.getServer());
@@ -100,11 +99,11 @@ public final class AgentBootstrap {
                 }
                 if (mode == ServerGuiMode.REQUIRED || selection == null || selectedServer) {
                     ServerGuiPresetManager.Resolution remote = new ServerGuiPresetManager().resolve(
-                            servers, presetStore, launcherRuntime, (offer, url) ->
+                            servers, presetStore, (offer, url) ->
                                     (trust != null && trust.matches(offer, url))
                                             || SwingGuiPresetChooser.confirmServerPreset(offer, url));
                     if (remote.getInstalled() != null) {
-                        return createServerPresetAdapter(remote, presetStore, context, launcherRuntime);
+                        return createServerPresetAdapter(remote.getInstalled(), presetStore, context);
                     }
                     if (mode == ServerGuiMode.REQUIRED || selectedServer || remote.hasOffer()) {
                         return createBuiltInAdapter(context);
@@ -122,7 +121,7 @@ public final class AgentBootstrap {
 
             GuiPreset preset = selection.getPreset();
             try {
-                GuiAdapter adapter = createPresetAdapter(preset, context, launcherRuntime);
+                GuiAdapter adapter = createPresetAdapter(preset, context);
                 persistSelection(presetStore, selection);
                 return adapter;
             } catch (IOException | RuntimeException | LinkageError error) {
@@ -137,11 +136,9 @@ public final class AgentBootstrap {
         }
     }
 
-    /** Starts one approved publication, trying its complete archive when its shared helper fails. */
-    private static GuiAdapter createServerPresetAdapter(ServerGuiPresetManager.Resolution resolution,
-                                                        GuiPresetStore presetStore, GuiAdapterContext context,
-                                                        LauncherJavaFxRuntime launcherRuntime) {
-        ServerGuiPresetManager.InstalledPreset installed = resolution.getInstalled();
+    /** Starts the approved server preset and remembers it only when initialization succeeds. */
+    private static GuiAdapter createServerPresetAdapter(ServerGuiPresetManager.InstalledPreset installed,
+                                                        GuiPresetStore presetStore, GuiAdapterContext context) {
         boolean remember = true;
         try {
             presetStore.saveServerTrust(installed.toTrustRecord());
@@ -151,44 +148,26 @@ public final class AgentBootstrap {
         }
         GuiPreset preset = installed.getPreset();
         try {
-            GuiAdapter adapter = createPresetAdapter(preset, context, launcherRuntime);
+            GuiAdapter adapter = createPresetAdapter(preset, context);
             persistSelection(presetStore, GuiPresetSelection.preset(preset, remember));
             return adapter;
         } catch (IOException | RuntimeException | LinkageError error) {
             System.err.println("[GUI preset] Could not start " + preset.getSelectionLabel() + ": " + error.getMessage());
         }
 
-        ServerGuiPresetManager.InstalledPreset complete = resolution.installCompleteFallback();
-        if (complete != null) {
-            preset = complete.getPreset();
-            try {
-                GuiAdapter adapter = createPresetAdapter(preset, context, null);
-                persistSelection(presetStore, GuiPresetSelection.preset(preset, remember));
-                return adapter;
-            } catch (IOException | RuntimeException | LinkageError error) {
-                System.err.println("[GUI preset] Could not start complete preset: " + error.getMessage());
-            }
-        }
         clearSelection(presetStore);
         SwingGuiPresetChooser.showLoadFailure(preset);
         return createBuiltInAdapter(context);
     }
 
-    private static GuiAdapter createPresetAdapter(GuiPreset preset, GuiAdapterContext context,
-                                          LauncherJavaFxRuntime launcherRuntime)
-            throws IOException {
+    private static GuiAdapter createPresetAdapter(GuiPreset preset, GuiAdapterContext context) throws IOException {
         if (!preset.isCompatible()) throw new IOException("Incompatible GUI preset platform or Java version");
         ExternalGuiAdapterFactoryLoader loader = new ExternalGuiAdapterFactoryLoader();
         if (preset.usesJavaHelperRuntime()) {
             JavaHelperGuiPresetFactory factory = loader.loadJavaHelper(preset);
             JavaHelperLaunchSpec launchSpec = Objects.requireNonNull(factory.create(context),
                     "JavaHelperGuiPresetFactory returned null launch specification");
-            LauncherJavaFxRuntime activeRuntime = preset.getMinimumHostJavaFxVersion() == null ? null : launcherRuntime;
-            GuiAdapter adapter = new JavaHelperGuiAdapter(preset, context, launchSpec, activeRuntime);
-            if (activeRuntime != null) {
-                System.err.println("[UpdateAgent] Using launcher JavaFX for " + preset.getSelectionLabel());
-            }
-            return adapter;
+            return new JavaHelperGuiAdapter(preset, context, launchSpec);
         }
         GuiAdapterFactory factory = loader.load(preset);
         return Objects.requireNonNull(factory.create(context),

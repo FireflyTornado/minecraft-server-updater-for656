@@ -23,11 +23,8 @@ import java.security.CodeSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 /**
  * A GUI adapter backed by one user-approved, isolated Java helper process.
@@ -45,13 +42,11 @@ public final class JavaHelperGuiAdapter implements GuiAdapter {
     private final GuiAdapterContext context;
     private final Process process;
     private final PrintWriter output;
-    private final boolean acknowledgesFirstFrame;
-    private final CompletableFuture<Void> toolkitReady = new CompletableFuture<>();
-    private final CompletableFuture<Void> frameReady = new CompletableFuture<>();
-    private final CountDownLatch viewBound = new CountDownLatch(1);
+    private final CountDownLatch ready = new CountDownLatch(1);
 
     private volatile UpdateViewActions actions;
-    private volatile boolean frameRequested;
+    private volatile IOException startupFailure;
+    private volatile boolean readyReceived;
     private volatile boolean expectedHelperClosure;
     private volatile boolean helperWindowClosed;
     private volatile HelperUpdateView helperView;
@@ -63,12 +58,6 @@ public final class JavaHelperGuiAdapter implements GuiAdapter {
      */
     public JavaHelperGuiAdapter(GuiPreset preset, GuiAdapterContext context,
                                 JavaHelperLaunchSpec launchSpec) throws IOException {
-        this(preset, context, launchSpec, null);
-    }
-
-    public JavaHelperGuiAdapter(GuiPreset preset, GuiAdapterContext context,
-                                JavaHelperLaunchSpec launchSpec, LauncherJavaFxRuntime launcherRuntime)
-            throws IOException {
         Objects.requireNonNull(preset, "preset");
         this.context = Objects.requireNonNull(context, "context");
         Objects.requireNonNull(launchSpec, "launchSpec");
@@ -81,27 +70,16 @@ public final class JavaHelperGuiAdapter implements GuiAdapter {
 
         JavaHelperRuntimeInstaller.PreparedRuntime runtime =
                 JavaHelperRuntimeInstaller.prepare(preset,
-                        new File(context.getUpdaterConfigurationDirectory()), launcherRuntime);
+                        new File(context.getUpdaterConfigurationDirectory()));
         ensureJavaVersion(runtime.getMinimumJavaVersion());
-        acknowledgesFirstFrame = preset.acknowledgesFirstFrame();
         ProcessBuilder processBuilder = new ProcessBuilder(buildCommand(preset, runtime, launchSpec));
         process = processBuilder.start();
         output = new PrintWriter(new OutputStreamWriter(process.getOutputStream(),
                 StandardCharsets.UTF_8), true);
         startProtocolReader();
         startErrorReader();
-        try {
-            send(JavaHelperProtocol.encodeInit(context));
-            awaitStartup(toolkitReady, "toolkit initialization", preset);
-            if (acknowledgesFirstFrame) {
-                frameRequested = true;
-                send(JavaHelperProtocol.encodeOpenFirstFrame(UpdateUiState.initial()));
-                awaitStartup(frameReady, "first window frame", preset);
-            }
-        } catch (IOException | RuntimeException error) {
-            stopProcess();
-            throw error;
-        }
+        send(JavaHelperProtocol.encodeInit(context));
+        awaitReady(preset);
     }
 
     @Override
@@ -114,11 +92,10 @@ public final class JavaHelperGuiAdapter implements GuiAdapter {
         if (viewCreated) {
             throw new IllegalStateException("Java helper adapter can create only one view");
         }
-        Objects.requireNonNull(actions, "actions");
+        this.actions = Objects.requireNonNull(actions, "actions");
         viewCreated = true;
         HelperUpdateView created = new HelperUpdateView();
         helperView = created;
-        this.actions = actions;
         return created;
     }
 
@@ -148,25 +125,28 @@ public final class JavaHelperGuiAdapter implements GuiAdapter {
         return command;
     }
 
-    private static void awaitStartup(CompletableFuture<Void> signal, String stage, GuiPreset preset)
-            throws IOException {
+    private void awaitReady(GuiPreset preset) throws IOException {
         try {
-            signal.get(STARTUP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (!ready.await(STARTUP_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                stopProcess();
+                throw new IOException("Timed out while starting Java helper preset "
+                        + preset.getSelectionLabel());
+            }
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
-            throw new IOException("Interrupted during Java helper " + stage, exception);
-        } catch (TimeoutException exception) {
-            throw new IOException("Timed out waiting for Java helper " + stage + ": " + preset.getSelectionLabel(),
-                    exception);
-        } catch (ExecutionException exception) {
-            throw new IOException("Java helper exited during " + stage + ": " + preset.getSelectionLabel(),
-                    exception.getCause());
+            stopProcess();
+            throw new IOException("Interrupted while starting Java helper preset", exception);
+        }
+        if (!readyReceived) {
+            stopProcess();
+            throw startupFailure == null
+                    ? new IOException("Java helper preset exited before becoming ready")
+                    : startupFailure;
         }
     }
 
     private void startProtocolReader() {
         Thread reader = new Thread(() -> {
-            IOException disconnect = new IOException("Java helper closed its protocol");
             try (BufferedReader input = new BufferedReader(new InputStreamReader(
                     process.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
@@ -175,27 +155,21 @@ public final class JavaHelperGuiAdapter implements GuiAdapter {
                     if (action == null) {
                         System.err.println("[GUI helper] Ignored invalid protocol message");
                     } else if (action == JavaHelperProtocol.HelperAction.READY) {
-                        toolkitReady.complete(null);
-                    } else if (action == JavaHelperProtocol.HelperAction.FIRST_FRAME_READY) {
-                        if (frameRequested) {
-                            frameReady.complete(null);
-                        }
-                    } else if (!acknowledgesFirstFrame || frameReady.isDone()) {
-                        // A user action can arrive just after the first frame, before the controller opens its view.
-                        if (acknowledgesFirstFrame && viewBound.getCount() != 0) {
-                            viewBound.await();
-                        }
+                        readyReceived = true;
+                        ready.countDown();
+                    } else {
                         forwardAction(action);
                     }
                 }
             } catch (IOException exception) {
-                disconnect = exception;
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
+                startupFailure = exception;
             } finally {
-                boolean toolkitFailed = toolkitReady.completeExceptionally(disconnect);
-                boolean frameFailed = acknowledgesFirstFrame && frameReady.completeExceptionally(disconnect);
-                if (!toolkitFailed && !frameFailed && !expectedHelperClosure && !helperWindowClosed) {
+                if (!readyReceived) {
+                    if (startupFailure == null) {
+                        startupFailure = new IOException("Java helper protocol closed during startup");
+                    }
+                    ready.countDown();
+                } else if (!expectedHelperClosure && !helperWindowClosed) {
                     HelperUpdateView view = helperView;
                     if (view != null) {
                         view.activateFallback();
@@ -267,11 +241,9 @@ public final class JavaHelperGuiAdapter implements GuiAdapter {
     }
 
     private void stopProcess() {
-        expectedHelperClosure = true;
-        viewBound.countDown();
         output.close();
         if (process.isAlive()) {
-            process.destroyForcibly();
+            process.destroy();
         }
     }
 
@@ -347,12 +319,8 @@ public final class JavaHelperGuiAdapter implements GuiAdapter {
                 opened = true;
                 fallback = fallbackView;
             }
-            viewBound.countDown();
             if (fallback != null) {
                 dispatchFallbackOpen(fallback);
-                return;
-            }
-            if (acknowledgesFirstFrame) {
                 return;
             }
             try {

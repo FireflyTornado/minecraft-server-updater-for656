@@ -51,11 +51,6 @@ public final class JavaHelperSession {
         send(JavaHelperProtocol.HelperAction.READY);
     }
 
-    /** Acknowledge OPEN_FIRST_FRAME after showing the window and applying its first snapshot. */
-    public void signalFirstFrameReady() {
-        send(JavaHelperProtocol.HelperAction.FIRST_FRAME_READY);
-    }
-
     /** Read the next updater command, or {@code null} after the updater exits. */
     public JavaHelperCommand nextCommand() throws IOException {
         String line = input.readLine();

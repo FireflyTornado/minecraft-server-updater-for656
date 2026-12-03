@@ -4,7 +4,6 @@ import com.zack88604.autoupdater.application.UpdateController;
 import com.zack88604.autoupdater.application.UpdateService;
 import com.zack88604.autoupdater.config.AgentConfig;
 import com.zack88604.autoupdater.gui.api.GuiAdapter;
-import com.zack88604.autoupdater.gui.preset.LauncherJavaFxRuntime;
 
 import java.awt.GraphicsEnvironment;
 import java.io.IOException;
@@ -65,8 +64,7 @@ public final class StandaloneUpdater {
             UpdateService service = UpdateService.forStandalone(gameDirectory, configurationFile.toRealPath(),
                     servers, config.getManifestPublicKey(), config.getManifestKeyId(), config.getDownloadSettings());
             CompletableFuture<UpdateController.Outcome> outcome = new CompletableFuture<>();
-            LauncherJavaFxRuntime runtime = LauncherJavaFxRuntime.detect(System.getProperty("bf656.updater.javafx"));
-            GuiAdapter gui = AgentBootstrap.createGuiAdapter(config, runtime);
+            GuiAdapter gui = AgentBootstrap.createGuiAdapter(config);
             new UpdateController(service, gui, outcome::complete).start(() -> {
                 System.out.println("BF656_UPDATER_READY");
                 System.out.flush();

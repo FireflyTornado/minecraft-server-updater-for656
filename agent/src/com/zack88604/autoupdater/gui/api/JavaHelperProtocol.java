@@ -30,14 +30,12 @@ public final class JavaHelperProtocol {
         REQUEST_CLOSE,
         REQUEST_SKIP_UPDATE,
         REQUEST_RETRY_UPDATE,
-        WINDOW_CLOSED,
-        FIRST_FRAME_READY
+        WINDOW_CLOSED
     }
 
     private static final String INIT = "INIT";
     private static final String OPEN = "OPEN";
     private static final String RENDER = "RENDER";
-    private static final String OPEN_FIRST_FRAME = "OPEN_FIRST_FRAME";
     private static final String CLOSE = "CLOSE";
     private static final int MAX_STRING_BYTES = 4 * 1024 * 1024;
     private static final int MAX_LIST_SIZE = 10_000;
@@ -72,16 +70,7 @@ public final class JavaHelperProtocol {
 
     /** Encode a complete immutable UI snapshot. */
     public static String encodeRender(UpdateUiState state) throws IOException {
-        return encodeSnapshot(RENDER, state);
-    }
-
-    /** Show the window and render its initial snapshot on an opted-in helper. */
-    public static String encodeOpenFirstFrame(UpdateUiState state) throws IOException {
-        return encodeSnapshot(OPEN_FIRST_FRAME, state);
-    }
-
-    private static String encodeSnapshot(String command, UpdateUiState state) throws IOException {
-        return command + "\t" + Base64.getUrlEncoder().withoutPadding()
+        return RENDER + "\t" + Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(encodeState(state));
     }
 
@@ -99,12 +88,10 @@ public final class JavaHelperProtocol {
         if (parts.length == 1 && CLOSE.equals(parts[0])) {
             return new JavaHelperCommand(JavaHelperCommand.Type.CLOSE, null);
         }
-        if (parts.length == 2 && (RENDER.equals(parts[0]) || OPEN_FIRST_FRAME.equals(parts[0]))) {
+        if (parts.length == 2 && RENDER.equals(parts[0])) {
             try {
                 byte[] bytes = Base64.getUrlDecoder().decode(parts[1]);
-                JavaHelperCommand.Type type = RENDER.equals(parts[0])
-                        ? JavaHelperCommand.Type.RENDER : JavaHelperCommand.Type.OPEN_FIRST_FRAME;
-                return new JavaHelperCommand(type, decodeState(bytes));
+                return new JavaHelperCommand(JavaHelperCommand.Type.RENDER, decodeState(bytes));
             } catch (IllegalArgumentException exception) {
                 throw new IOException("Invalid helper render payload", exception);
             }

@@ -10,7 +10,7 @@
 
 - **独立运行。** 启用实例更新器后，BF656 根据 `/api/v3/manifest` 的签名清单选择并缓存核心，再通过 `--config` 和 `--game-dir` 调用 `UpdateAgent_core.jar`，在 Minecraft 启动前同步资源。 [HMCL-BF656](https://github.com/FireflyTornado/HMCL-BF656)
 - **就绪与回退。** 核心在更新窗口初始化后输出 `BF656_UPDATER_READY`。候选核心在此之前退出时，BF656 可以回退到上一版。核心以 `0`（同步成功）或 `2`（跳过且校验通过）退出时，启动器继续启动游戏。
-- **可选预设。** 核心沿用原有 `server-gui` 选择规则。服务端可以通过现有 `/api/v3/gui-preset` 发布可选的 `shared_runtime` 轻量包。运行时兼容时，helper 通过 `-Dbf656.updater.javafx` 复用启动器提供的 JavaFX。轻量包不可用时，核心会尝试同一发布的完整平台包，再回退到 Swing。
+- **可选预设。** 核心沿用原有 `server-gui` 选择规则。服务端可通过 `/api/v3/gui-preset` 发布完整平台包。核心使用匹配的平台包，无法加载时回退到 Swing。
 
 ## 文档索引
 
@@ -127,7 +127,7 @@ agent\setup-agent.bat C:\path\to\instance http://your-server:25565 BASE64_X509_E
 java -jar UpdateAgent_core.jar --config "<游戏运行目录>/mc-update.properties" --game-dir "<游戏运行目录>"
 ```
 
-使用 Java 17+。BF656 从游戏运行目录读取配置文件。该文件必需，且须填写 `server`。独立入口使用内置 Swing 界面，核心版本由调用方管理。退出码 `0` 表示同步成功。停止更新时先回滚本轮改动，签名缓存和本地文件校验通过后返回 `2`。`1` 表示失败，BF656 也识别旧核心的取消退出码 `3`。调用方只在收到 `0` 或 `2` 时启动游戏。
+使用 Java 17+。BF656 从游戏运行目录读取配置文件。该文件必需，且须填写 `server`。独立入口沿用 agent 模式的预设选择规则，以 Swing 作为回退。核心版本由调用方管理。退出码 `0` 表示同步成功。停止更新时先回滚本轮改动，签名缓存和本地文件校验通过后返回 `2`。`1` 表示失败，BF656 也识别旧核心的取消退出码 `3`。调用方只在收到 `0` 或 `2` 时启动游戏。
 
 构建脚本会在核心 JAR 的清单中写入 `BF656-Updater-Protocol: 1`。带此属性的核心会在独立窗口初始化完成、开始同步资源前向标准输出写入 `BF656_UPDATER_READY`。BF656 在收到标记后切换至新核心。如果候选核心在发出标记前退出，启动器可试用上一版。发布时沿用 `/api/agent`，并重新生成已签名的 `/api/v3/manifest`，让其中的 `agent` 条目与新 JAR 一致。
 
@@ -369,9 +369,7 @@ server-gui=recommended
 客户端统一使用 `.mc-update/gui-presets/server-<id>.jar`，版本或 JVM 平台变化时在同一路径
 校验并原子替换预设。运行时缓存规则见 [GUI API：运行时清单](GUI_ADAPTER_API_CN.md#72-运行时清单)。
 
-提供完整平台变体时，可在同一个 `generation.gui_preset` 中加上 `shared_runtime`，值为通用轻量包文件名，例如 `fireflytornado-javafx-preset-1.2.4-shared-runtime.jar`。两种归档共用 `id` 和 `version`。BF656 提供兼容的 JavaFX 时，按原策略优先使用轻量包，缓存位置为 `.mc-update/gui-presets/shared-runtime/server-<id>.jar`。当轻量包不兼容、校验失败或 helper 启动失败时，尝试同一发布的完整平台包。发布后轻量归档丢失或损坏时，接口仍提供正常的完整变体。每种归档各保留一个缓存，同一哈希可连续使用。旧 Agent 使用 `variants` 中的完整包。
-
-BF656 沿用原界面选择器。未安装或选用 preset 时使用 Swing。也可把兼容的普通或轻量 JAR 放入 `.mc-update/gui-presets/`，再通过选择器启用。
+BF656 沿用原界面选择器。未安装或选用 preset 时使用 Swing。也可把兼容的 preset JAR 放入 `.mc-update/gui-presets/`，再通过选择器启用。
 
 #### 版本发布与 CDN
 

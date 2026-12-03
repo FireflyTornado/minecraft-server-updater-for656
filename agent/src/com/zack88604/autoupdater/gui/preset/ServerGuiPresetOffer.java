@@ -30,11 +30,10 @@ public final class ServerGuiPresetOffer {
     private final long size;
     private final GuiPlatform platform;
     private final int minimumJavaVersion;
-    private final String minimumHostJavaFxVersion;
 
     private ServerGuiPresetOffer(String id, String version, String downloadPath,
                                  String sha256, long size, GuiPlatform platform,
-                                 int minimumJavaVersion, String minimumHostJavaFxVersion) {
+                                 int minimumJavaVersion) {
         this.id = id;
         this.version = version;
         this.downloadPath = downloadPath;
@@ -42,14 +41,13 @@ public final class ServerGuiPresetOffer {
         this.size = size;
         this.platform = platform;
         this.minimumJavaVersion = minimumJavaVersion;
-        this.minimumHostJavaFxVersion = minimumHostJavaFxVersion;
     }
 
     /** Parse and validate one server descriptor JSON document. */
     public static ServerGuiPresetOffer parse(String json) {
         Objects.requireNonNull(json, "json");
         Map<String, Object> values = StrictJson.parseObject(json);
-        return parseOffer(string(values, "id"), string(values, "version"), values, null, 8, null);
+        return parseOffer(string(values, "id"), string(values, "version"), values, null, 8);
     }
 
     /** Validate every variant and select only the current JVM's exact platform. */
@@ -72,30 +70,15 @@ public final class ServerGuiPresetOffer {
             if (minimum < 8 || minimum > 99) {
                 throw new IllegalArgumentException("Invalid GUI preset minimum Java version");
             }
-            ServerGuiPresetOffer offer = parseOffer(id, version, values, platform, (int) minimum, null);
+            ServerGuiPresetOffer offer = parseOffer(id, version, values, platform, (int) minimum);
             if (platform.equals(current) && GuiPlatform.currentJavaVersion() >= minimum) selected = offer;
         }
         return selected;
     }
 
-    /** Selects the optional universal archive only when the launcher's JavaFX satisfies it. */
-    static ServerGuiPresetOffer parseShared(String json, LauncherJavaFxRuntime runtime) {
-        Map<String, Object> root = StrictJson.parseObject(json);
-        if (!root.containsKey("shared_runtime")) return null;
-        Map<String, Object> values = StrictJson.object(root.get("shared_runtime"));
-        long minimum = integer(values, "minimum_java_version");
-        if (minimum < 8 || minimum > 99) {
-            throw new IllegalArgumentException("Invalid GUI preset minimum Java version");
-        }
-        String javafx = string(values, "minimum_javafx_version");
-        ServerGuiPresetOffer offer = parseOffer(string(root, "id"), string(root, "version"), values,
-                null, (int) minimum, javafx);
-        return GuiPlatform.currentJavaVersion() >= minimum && runtime.supports(javafx) ? offer : null;
-    }
-
     private static ServerGuiPresetOffer parseOffer(String id, String version,
                                                     Map<String, Object> values,
-                                                    GuiPlatform platform, int minimum, String minimumHostJavaFxVersion) {
+                                                    GuiPlatform platform, int minimum) {
         String path = string(values, "path");
         String hash = string(values, "sha256");
         long size = integer(values, "size");
@@ -112,7 +95,7 @@ public final class ServerGuiPresetOffer {
         if (!SHA256.matcher(hash).matches() || size < 0) {
             throw new IllegalArgumentException("Invalid server GUI preset hash or size");
         }
-        return new ServerGuiPresetOffer(id, version, path, hash, size, platform, minimum, minimumHostJavaFxVersion);
+        return new ServerGuiPresetOffer(id, version, path, hash, size, platform, minimum);
     }
 
     /** Return the stable server-side preset identifier. */
@@ -147,7 +130,6 @@ public final class ServerGuiPresetOffer {
 
     public GuiPlatform getPlatform() { return platform; }
     public int getMinimumJavaVersion() { return minimumJavaVersion; }
-    String getMinimumHostJavaFxVersion() { return minimumHostJavaFxVersion; }
 
     private static String string(Map<String, Object> values, String name) {
         Object value = values.get(name);

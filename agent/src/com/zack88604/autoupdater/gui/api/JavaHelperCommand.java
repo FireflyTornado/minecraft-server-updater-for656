@@ -11,8 +11,6 @@ public final class JavaHelperCommand {
         OPEN,
         /** Render a complete immutable updater snapshot. */
         RENDER,
-        /** Show the window and render the initial snapshot before acknowledging it. */
-        OPEN_FIRST_FRAME,
         /** Close the helper window and finish the helper. */
         CLOSE
     }
@@ -29,7 +27,7 @@ public final class JavaHelperCommand {
         return type;
     }
 
-    /** Return the snapshot for a render command, otherwise {@code null}. */
+    /** Return the snapshot for {@link Type#RENDER}, otherwise {@code null}. */
     public UpdateUiState getState() {
         return state;
     }

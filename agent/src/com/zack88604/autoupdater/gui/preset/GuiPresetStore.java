@@ -39,7 +39,6 @@ public final class GuiPresetStore {
     private static final String KEY_MODE = "mode";
     private static final String KEY_ARCHIVE = "preset-file";
     private static final String KEY_FACTORY = "factory-class";
-    private static final String KEY_SHARED_RUNTIME = "shared-runtime";
     private static final String MODE_SWING = "swing";
     private static final String MODE_PRESET = "preset";
     private static final String KEY_SERVER_URL = "server-url";
@@ -78,13 +77,7 @@ public final class GuiPresetStore {
      * classes from those archives are loaded during this scan.</p>
      */
     public List<GuiPreset> findLoadablePresets() throws IOException {
-        return findLoadablePresets(null);
-    }
-
-    /** Includes manually installed shared-runtime presets when the launcher provides JavaFX. */
-    public List<GuiPreset> findLoadablePresets(LauncherJavaFxRuntime runtime) throws IOException {
         ensureDirectories();
-        List<GuiPreset> presets = new ArrayList<GuiPreset>();
         File[] archives = presetDirectory.listFiles(new FileFilter() {
             @Override
             public boolean accept(File file) {
@@ -93,11 +86,16 @@ public final class GuiPresetStore {
             }
         });
 
-        if (archives == null) return presets;
+        List<GuiPreset> presets = new ArrayList<GuiPreset>();
+        if (archives == null) {
+            return presets;
+        }
         for (File archive : archives) {
-            File directArchive = resolveDirectPresetArchive(archive, presetDirectory);
+            File directArchive = resolveDirectPresetArchive(archive);
             GuiPreset preset = directArchive == null ? null : readMetadata(directArchive);
-            if (isLoadable(preset, runtime)) presets.add(preset);
+            if (preset != null && preset.isCompatible()) {
+                presets.add(preset);
+            }
         }
         Collections.sort(presets, new Comparator<GuiPreset>() {
             @Override
@@ -108,22 +106,11 @@ public final class GuiPresetStore {
         return presets;
     }
 
-    private static boolean isLoadable(GuiPreset preset, LauncherJavaFxRuntime runtime) {
-        if (preset == null || !preset.isCompatible()) return false;
-        String minimum = preset.getMinimumHostJavaFxVersion();
-        return minimum == null || (runtime != null && runtime.supports(minimum));
-    }
-
     /**
      * Return a remembered default resolved against the currently discoverable
      * presets, or {@code null} when no usable default is stored.
      */
     public GuiPresetSelection readDefault(List<GuiPreset> presets) throws IOException {
-        return readDefault(presets, null);
-    }
-
-    /** Restores a remembered shared archive without listing both server variants in the local chooser. */
-    public GuiPresetSelection readDefault(List<GuiPreset> presets, LauncherJavaFxRuntime runtime) throws IOException {
         if (!selectionFile.isFile()) {
             return null;
         }
@@ -146,22 +133,11 @@ public final class GuiPresetStore {
 
         String archiveName = trim(selection.getProperty(KEY_ARCHIVE));
         String factoryClassName = trim(selection.getProperty(KEY_FACTORY));
-        boolean shared = "true".equalsIgnoreCase(selection.getProperty(KEY_SHARED_RUNTIME));
         if (archiveName == null || factoryClassName == null) {
             return null;
         }
         for (GuiPreset preset : presets) {
-            if (preset.matches(archiveName, factoryClassName)
-                    && shared == (preset.getMinimumHostJavaFxVersion() != null)) {
-                return GuiPresetSelection.preset(preset, true);
-            }
-        }
-        if (shared && runtime != null && archiveName.startsWith("server-")) {
-            File directory = sharedPresetDirectory();
-            File cached = resolveDirectPresetArchive(new File(directory, archiveName), directory);
-            GuiPreset preset = cached == null ? null : readMetadata(cached);
-            if (isLoadable(preset, runtime) && preset.getMinimumHostJavaFxVersion() != null
-                    && preset.matches(archiveName, factoryClassName)) {
+            if (preset.matches(archiveName, factoryClassName)) {
                 return GuiPresetSelection.preset(preset, true);
             }
         }
@@ -185,9 +161,6 @@ public final class GuiPresetStore {
             values.setProperty(KEY_MODE, MODE_PRESET);
             values.setProperty(KEY_ARCHIVE, preset.getArchiveName());
             values.setProperty(KEY_FACTORY, preset.getFactoryClassName());
-            if (preset.getMinimumHostJavaFxVersion() != null) {
-                values.setProperty(KEY_SHARED_RUNTIME, "true");
-            }
         }
 
         File temporary = File.createTempFile("gui-selection-", ".tmp", configurationDirectory);
@@ -263,18 +236,21 @@ public final class GuiPresetStore {
     /** Return the reserved direct-child archive location for a validated server preset id. */
     File getServerPresetArchive(ServerGuiPresetOffer offer) throws IOException {
         ensureDirectories();
-        File directory = offer.getMinimumHostJavaFxVersion() == null ? presetDirectory : sharedPresetDirectory();
-        createDirectory(directory);
-        File destination = new File(directory, offer.getArchiveName());
-        if (resolveDirectPresetArchive(destination, directory) == null) {
+        File destination = new File(presetDirectory, offer.getArchiveName());
+        if (!presetDirectory.getCanonicalFile().equals(destination.getCanonicalFile().getParentFile())) {
             throw new IOException("Invalid server GUI preset destination");
         }
         return destination;
     }
 
     /** Atomically replace one server-managed archive after hash verification. */
-    void replaceServerPresetArchive(File temporary, ServerGuiPresetOffer offer) throws IOException {
-        moveReplacing(temporary, getServerPresetArchive(offer));
+    void replaceServerPresetArchive(File temporary, File destination) throws IOException {
+        File root = presetDirectory.getCanonicalFile();
+        File parent = destination.getCanonicalFile().getParentFile();
+        if (!root.equals(parent)) {
+            throw new IOException("Invalid server GUI preset destination");
+        }
+        moveReplacing(temporary, destination);
     }
 
     private void ensureDirectories() throws IOException {
@@ -282,21 +258,13 @@ public final class GuiPresetStore {
         createDirectory(presetDirectory);
     }
 
-    private File sharedPresetDirectory() throws IOException {
-        File directory = new File(presetDirectory, "shared-runtime");
-        if (!presetDirectory.getCanonicalFile().equals(directory.getCanonicalFile().getParentFile())) {
-            throw new IOException("Invalid shared GUI preset cache directory");
-        }
-        return directory;
-    }
-
     /**
      * Reject archives reached through a symlink or an unexpected parent path.
      * Presets must be direct children of the fixed preset directory.
      */
-    private File resolveDirectPresetArchive(File archive, File directory) {
+    private File resolveDirectPresetArchive(File archive) {
         try {
-            File root = directory.getCanonicalFile();
+            File root = presetDirectory.getCanonicalFile();
             File canonicalArchive = archive.getCanonicalFile();
             return root.equals(canonicalArchive.getParentFile()) ? canonicalArchive : null;
         } catch (IOException ignored) {
@@ -313,7 +281,7 @@ public final class GuiPresetStore {
         }
     }
 
-    public static GuiPreset readMetadata(File archive) {
+    static GuiPreset readMetadata(File archive) {
         try (JarFile jar = new JarFile(archive)) {
             JarEntry metadata = jar.getJarEntry(PRESET_METADATA_PATH);
             if (metadata == null || metadata.getSize() > MAX_METADATA_SIZE) {
@@ -350,12 +318,10 @@ public final class GuiPresetStore {
                     ? GuiPlatform.declared(targetOs, targetArch) : null;
             GuiPreset preset = new GuiPreset(archive, displayName, version, factoryClassName,
                     runtimeKind, runtimeManifestPath);
-            JavaHelperRuntimeManifest runtime = runtimeKind == GuiPreset.RuntimeKind.JAVA_HELPER
-                    ? JavaHelperRuntimeManifest.read(preset) : null;
+            int minimum = runtimeKind == GuiPreset.RuntimeKind.JAVA_HELPER
+                    ? JavaHelperRuntimeManifest.read(preset).getMinimumJavaVersion() : 8;
             return new GuiPreset(archive, displayName, version, factoryClassName,
-                    runtimeKind, runtimeManifestPath, target, runtime == null ? 8 : runtime.getMinimumJavaVersion(),
-                    runtime == null ? null : runtime.getMinimumHostJavaFxVersion(),
-                    runtime != null && "true".equalsIgnoreCase(trim(values.getProperty("first-frame-ack"))));
+                    runtimeKind, runtimeManifestPath, target, minimum);
         } catch (IOException | IllegalArgumentException ignored) {
             return null;
         }
