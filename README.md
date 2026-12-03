@@ -124,10 +124,10 @@ Runtime files owned by the updater:
 ### Run instance synchronization in a separate process
 
 ```text
-java -jar UpdateAgent_core.jar --config "<instance root>/mc-update.properties" --game-dir "<game directory>"
+java -jar UpdateAgent_core.jar --config "<game directory>/mc-update.properties" --game-dir "<game directory>"
 ```
 
-Use Java 17 or later. The configuration file is required and must specify `server`. The standalone entry point uses the built-in Swing interface and lets the caller manage core versions. Exit code `0` means synchronization succeeded, `2` means the user chose to skip and verification of the signed cache and local files passed, `3` means cancellation, and `1` means failure. The caller should only start the game after receiving `0` or `2`.
+Use Java 17 or later. BF656 reads the configuration from the game run directory. The file is required and must specify `server`. The standalone entry point uses the built-in Swing interface and lets the caller manage core versions. Exit code `0` means synchronization succeeded. Stopping the update rolls back the current changes and returns `2` if the signed cache and local files pass verification. Exit code `1` means failure, and BF656 also recognizes the cancellation code `3` from older cores. The caller starts the game only after receiving `0` or `2`.
 
 The build scripts package the core with `BF656-Updater-Protocol: 1` in its JAR manifest. A core with this attribute writes `BF656_UPDATER_READY` to stdout after initializing the standalone window and before starting resource synchronization. BF656 can use this marker to switch to a new core and can try its previous core if the candidate exits before the marker. Publish the JAR through the existing `/api/agent` route and regenerate the signed `/api/v3/manifest` so its `agent` entry describes the new file.
 

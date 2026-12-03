@@ -66,7 +66,7 @@ public final class StandaloneUpdater {
                     servers, config.getManifestPublicKey(), config.getManifestKeyId(), config.getDownloadSettings());
             CompletableFuture<UpdateController.Outcome> outcome = new CompletableFuture<>();
             LauncherJavaFxRuntime runtime = LauncherJavaFxRuntime.detect(System.getProperty("bf656.updater.javafx"));
-            GuiAdapter gui = AgentBootstrap.createGuiAdapter(config, runtime, true);
+            GuiAdapter gui = AgentBootstrap.createGuiAdapter(config, runtime);
             new UpdateController(service, gui, outcome::complete).start(() -> {
                 System.out.println("BF656_UPDATER_READY");
                 System.out.flush();

@@ -36,7 +36,6 @@ final class SwingUpdateView implements UpdateView {
 
     private final UpdateViewActions actions;
     private final boolean debug;
-    private final boolean standalone;
     private final JFrame frame = new JFrame("Minecraft Update Check");
     private final JLabel serverLabel = new JLabel("Server: checking...");
     private final JLabel statusLabel = new JLabel("Checking for updates...");
@@ -49,10 +48,9 @@ final class SwingUpdateView implements UpdateView {
     private UpdateUiState currentState = UpdateUiState.initial();
     private String shownError;
 
-    SwingUpdateView(UpdateViewActions actions, String gameDirectory, boolean debug, boolean standalone) {
+    SwingUpdateView(UpdateViewActions actions, String gameDirectory, boolean debug) {
         this.actions = Objects.requireNonNull(actions, "actions");
         this.debug = debug;
-        this.standalone = standalone;
         configureFrame(gameDirectory);
     }
 
@@ -156,17 +154,12 @@ final class SwingUpdateView implements UpdateView {
     private void requestWindowClose() {
         if (currentState.getClosePolicy() == ClosePolicy.CONFIRM) {
             actions.beginCloseConfirmation();
-            String message = standalone
-                    ? "Cancel this launch and restore this update's changed files?"
-                    : "The update is paused. Close, restore this update's changed files, and launch Minecraft?";
-            int choice = JOptionPane.showConfirmDialog(frame, message,
+            int choice = JOptionPane.showConfirmDialog(frame,
+                    "The update is paused. Close, restore this update's changed files, "
+                            + "and launch Minecraft?",
                     "Update in progress", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
             if (choice != JOptionPane.YES_OPTION) {
                 actions.cancelCloseConfirmation();
-                return;
-            }
-            if (standalone) {
-                actions.requestCancelUpdate();
                 return;
             }
         }

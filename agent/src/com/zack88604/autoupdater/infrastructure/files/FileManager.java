@@ -217,13 +217,11 @@ public final class FileManager {
         }
         for (File child : children) {
             checkpoint.run();
-            if (!protectedPaths.isEmpty() && (Files.isSymbolicLink(child.toPath())
-                    || resolveManagedFile(gameDirectory.toPath().relativize(child.toPath()).toString()) == null)) {
-                continue;
-            }
             if (child.isDirectory()) {
-                deleteStaleInDirectory(child, manifestSet, excludedPaths, log,
-                        checkpoint, transaction);
+                if (canClean(child)) {
+                    deleteStaleInDirectory(child, manifestSet, excludedPaths, log,
+                            checkpoint, transaction);
+                }
             } else if (child.isFile() && !child.getName().startsWith(".")) {
                 String relativePath = child.getAbsolutePath()
                         .substring(gameDirectory.getAbsolutePath().length() + 1)
@@ -232,11 +230,21 @@ public final class FileManager {
                     log.accept("  [SKIP]  " + relativePath + " (excluded)");
                     continue;
                 }
-                if (!manifestSet.contains(relativePath)) {
+                if (!manifestSet.contains(relativePath) && canClean(child)) {
                     deleteStaleFile(child, relativePath, log, transaction);
                 }
             }
         }
+    }
+
+    // A retained file needs only the manifest lookup. Check boundaries before traversing or deleting.
+    private boolean canClean(File file) {
+        if (protectedPaths.isEmpty()) {
+            return true;
+        }
+        Path path = file.toPath();
+        return !Files.isSymbolicLink(path)
+                && resolveManagedFile(gameDirectory.toPath().relativize(path).toString()) != null;
     }
 
     private static void deleteStaleFile(File file, String relativePath, Consumer<String> log,

@@ -120,8 +120,7 @@ public final class UpdateController implements UpdateViewActions {
     @Override
     public void beginCloseConfirmation() {
         synchronized (closeLock) {
-            if ((!standalone && closePolicy != ClosePolicy.CONFIRM)
-                    || closeRequested || retryRequested || confirmationPaused) {
+            if (closePolicy != ClosePolicy.CONFIRM || closeRequested || retryRequested || confirmationPaused) {
                 return;
             }
             confirmationPaused = true;
@@ -146,15 +145,6 @@ public final class UpdateController implements UpdateViewActions {
     @Override
     public void requestClose() {
         handleWindowClose(false);
-    }
-
-    @Override
-    public void requestCancelUpdate() {
-        if (!standalone) {
-            requestClose();
-        } else if (markCloseRequested(true)) {
-            finishAfterWorker(Outcome.CANCELLED, false);
-        }
     }
 
     @Override
@@ -225,18 +215,14 @@ public final class UpdateController implements UpdateViewActions {
             ClosePolicy currentClosePolicy = closePolicy;
             if (currentClosePolicy == ClosePolicy.EXIT_FAILURE || currentClosePolicy == ClosePolicy.SKIP_OR_EXIT) {
                 if (markCloseRequested(false)) {
-                    finishAfterWorker(Outcome.FAILED, viewAlreadyClosed);
+                    finishAfterFailure(viewAlreadyClosed);
                 }
                 return;
             }
 
             if (currentClosePolicy == ClosePolicy.CONFIRM) {
                 if (markCloseRequested(true)) {
-                    if (standalone) {
-                        finishAfterWorker(Outcome.CANCELLED, viewAlreadyClosed);
-                    } else {
-                        rollbackThenVerifyCachedManifestAndLaunch(viewAlreadyClosed);
-                    }
+                    rollbackThenVerifyCachedManifestAndLaunch(viewAlreadyClosed);
                 }
                 return;
             }
@@ -263,25 +249,18 @@ public final class UpdateController implements UpdateViewActions {
         }
     }
 
-    private void finishAfterWorker(Outcome requestedOutcome, boolean viewAlreadyClosed) {
+    private void finishAfterFailure(boolean viewAlreadyClosed) {
         final CountDownLatch finished = workerFinished;
         Thread workerExit = new Thread(() -> {
-            Outcome outcome = requestedOutcome;
             try {
                 finished.await();
-                if (standalone) {
-                    service.rollbackCancelledUpdate();
-                } else {
-                    service.discardFailedUpdate();
-                }
+                service.discardFailedUpdate();
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
-                outcome = Outcome.FAILED;
             } catch (IOException exception) {
                 exception.printStackTrace(System.err);
-                outcome = Outcome.FAILED;
             }
-            finish(outcome, viewAlreadyClosed);
+            finish(Outcome.FAILED, viewAlreadyClosed);
         }, "update-finish");
         workerExit.setDaemon(true);
         workerExit.start();
