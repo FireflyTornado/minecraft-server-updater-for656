@@ -123,6 +123,8 @@ java -jar UpdateAgent_core.jar --config "<instance root>/mc-update.properties" -
 
 Use Java 17 or later. The configuration file is required and must specify `server`. The standalone entry point uses the built-in Swing interface and lets the caller manage core versions. Exit code `0` means synchronization succeeded, `2` means the user chose to skip and verification of the signed cache and local files passed, `3` means cancellation, and `1` means failure. The caller should only start the game after receiving `0` or `2`.
 
+The build scripts package the core with `BF656-Updater-Protocol: 1` in its JAR manifest. A core with this attribute writes `BF656_UPDATER_READY` to stdout after initializing the standalone window and before starting resource synchronization. BF656 can use this marker to switch to a new core and can try its previous core if the candidate exits before the marker. Publish the JAR through the existing `/api/agent` route and regenerate the signed `/api/v3/manifest` so its `agent` entry describes the new file.
+
 ## Signed-manifest setup
 
 The server generates its persistent Ed25519 signing key under `/data/manifest-keys/` the first time it signs a manifest. Its private key is never exposed. Copy `/data/manifest-keys/manifest-signing-public.der.base64` to each client through an authenticated administrator channel and pin it in `mc-update.properties`:

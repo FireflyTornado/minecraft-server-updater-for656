@@ -123,6 +123,8 @@ java -jar UpdateAgent_core.jar --config "<实例根目录>/mc-update.properties"
 
 使用 Java 17+。配置文件必需，且须填写 `server`。独立入口使用内置 Swing 界面，核心版本由调用方管理。退出码 `0` 表示同步成功，`2` 表示用户选择跳过且签名缓存和本地文件校验通过，`3` 表示取消，`1` 表示失败。调用方只应在收到 `0` 或 `2` 时启动游戏。
 
+构建脚本会在核心 JAR 的清单中写入 `BF656-Updater-Protocol: 1`。带此属性的核心会在独立窗口初始化完成、开始同步资源前向标准输出写入 `BF656_UPDATER_READY`。BF656 在收到标记后切换至新核心。如果候选核心在发出标记前退出，启动器可试用上一版。发布时沿用 `/api/agent`，并重新生成已签名的 `/api/v3/manifest`，让其中的 `agent` 条目与新 JAR 一致。
+
 ## 签名清单配置
 
 服务端首次签名清单时，会在 `/data/manifest-keys/` 生成持久化 Ed25519 签名密钥，私钥不会通过 API 提供。管理员应通过可信渠道把 `/data/manifest-keys/manifest-signing-public.der.base64` 复制到每个客户端，并固定到 `mc-update.properties`：

@@ -65,7 +65,10 @@ public final class StandaloneUpdater {
                     servers, config.getManifestPublicKey(), config.getManifestKeyId(), config.getDownloadSettings());
             CompletableFuture<UpdateController.Outcome> outcome = new CompletableFuture<>();
             var gui = new SwingGuiAdapter(config.getGameDir(), config.isDebug(), true);
-            new UpdateController(service, gui, outcome::complete).start();
+            new UpdateController(service, gui, outcome::complete).start(() -> {
+                System.out.println("BF656_UPDATER_READY");
+                System.out.flush();
+            });
             return outcome.join();
         }
     }

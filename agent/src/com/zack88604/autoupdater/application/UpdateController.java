@@ -80,7 +80,13 @@ public final class UpdateController implements UpdateViewActions {
     }
 
     /** Create, open, and begin driving the update view exactly once. */
-    public synchronized void start() {
+    public void start() {
+        start(() -> { });
+    }
+
+    /** Notify a standalone host after opening the view and before starting synchronization. */
+    public synchronized void start(Runnable onReady) {
+        Objects.requireNonNull(onReady, "onReady");
         if (started) {
             throw new IllegalStateException("Update controller has already started");
         }
@@ -91,6 +97,7 @@ public final class UpdateController implements UpdateViewActions {
                 view = Objects.requireNonNull(created, "GuiAdapter returned null view");
                 created.open();
                 created.render(snapshot());
+                onReady.run();
                 startWorker();
             } catch (RuntimeException | Error error) {
                 if (!standalone) {

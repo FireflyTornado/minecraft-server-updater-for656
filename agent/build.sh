@@ -24,7 +24,7 @@ jar cfm "$LAUNCHER_JAR" "$SCRIPT_DIR/META-INF/MANIFEST.MF" Launcher.class
 echo "[build] Packaging core JAR..."
 # Keep the launcher out of the self-updatable core, but include the default
 # package UpdateAgent compatibility facade and all named-package classes.
-jar cfe "$CORE_JAR" com.zack88604.autoupdater.bootstrap.StandaloneUpdater UpdateAgent.class com
+jar cfm "$CORE_JAR" "$SCRIPT_DIR/META-INF/CORE.MF" UpdateAgent.class com
 
 echo "[build] Done!"
 echo "[build] Launcher: $LAUNCHER_JAR"
