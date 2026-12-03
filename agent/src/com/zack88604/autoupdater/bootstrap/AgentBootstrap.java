@@ -17,7 +17,7 @@ import com.zack88604.autoupdater.gui.preset.JavaHelperGuiAdapter;
 import com.zack88604.autoupdater.gui.preset.LauncherJavaFxRuntime;
 import com.zack88604.autoupdater.gui.preset.ServerGuiPresetManager;
 import com.zack88604.autoupdater.gui.preset.ServerGuiPresetTrust;
-import com.zack88604.autoupdater.gui.swing.SwingGuiAdapterFactory;
+import com.zack88604.autoupdater.gui.swing.SwingGuiAdapter;
 import com.zack88604.autoupdater.gui.swing.SwingGuiPresetChooser;
 
 import java.io.IOException;
@@ -63,7 +63,7 @@ public final class AgentBootstrap {
                 parseServerList(config.getServer()), config.getManifestPublicKey(), config.getManifestKeyId(),
                 config.getDownloadSettings());
         UpdateController controller = new UpdateController(service,
-                createGuiAdapter(config),
+                createGuiAdapter(config, null, false),
                 launchLatch, config.isDebug());
         controller.start();
 
@@ -74,7 +74,9 @@ public final class AgentBootstrap {
         }
     }
 
-    private static GuiAdapter createGuiAdapter(AgentConfig config) {
+    /** Selects an optional preset for either entry point, preserving the caller's Swing lifecycle. */
+    static GuiAdapter createGuiAdapter(AgentConfig config, LauncherJavaFxRuntime launcherRuntime,
+                                       boolean standalone) {
         GuiPresetStore presetStore = new GuiPresetStore(config.getGameDir());
         GuiAdapterContext context = new GuiAdapterContext(config.getGameDir(),
                 presetStore.getConfigurationDirectory().getAbsolutePath(), config.isDebug());
@@ -87,97 +89,93 @@ public final class AgentBootstrap {
         }
 
         try {
-            List<GuiPreset> presets = presetStore.findLoadablePresets();
-            GuiPresetSelection selection = presetStore.readDefault(presets);
-            selection = resolveServerPresetSelection(config, presetStore, selection, null);
+            List<GuiPreset> presets = presetStore.findLoadablePresets(launcherRuntime);
+            GuiPresetSelection selection = presetStore.readDefault(presets, launcherRuntime);
+            ServerGuiMode mode = config.getServerGuiMode();
+            if (mode != ServerGuiMode.DISABLED) {
+                List<String> servers = parseServerList(config.getServer());
+                ServerGuiPresetTrust trust = presetStore.readServerTrust();
+                boolean selectedServer = presetStore.isServerPresetSelection(selection, trust);
+                if (selectedServer && trust != null && !servers.contains(trust.getServerUrl())) {
+                    return createBuiltInAdapter(context, standalone);
+                }
+                if (mode == ServerGuiMode.REQUIRED || selection == null || selectedServer) {
+                    ServerGuiPresetManager.Resolution remote = new ServerGuiPresetManager().resolve(
+                            servers, presetStore, launcherRuntime, (offer, url) ->
+                                    (trust != null && trust.matches(offer, url))
+                                            || SwingGuiPresetChooser.confirmServerPreset(offer, url));
+                    if (remote.getInstalled() != null) {
+                        return createServerPresetAdapter(remote, presetStore, context, launcherRuntime, standalone);
+                    }
+                    if (mode == ServerGuiMode.REQUIRED || selectedServer || remote.hasOffer()) {
+                        return createBuiltInAdapter(context, standalone);
+                    }
+                }
+            }
             if (selection == null) {
                 selection = SwingGuiPresetChooser.choose(presets);
             }
 
             if (selection.isSwing()) {
                 persistSelection(presetStore, selection);
-                return createBuiltInAdapter(context);
+                return createBuiltInAdapter(context, standalone);
             }
 
             GuiPreset preset = selection.getPreset();
             try {
-                GuiAdapter adapter = createPresetAdapter(preset, context, null);
+                GuiAdapter adapter = createPresetAdapter(preset, context, launcherRuntime);
                 persistSelection(presetStore, selection);
                 return adapter;
             } catch (IOException | RuntimeException | LinkageError error) {
                 clearSelection(presetStore);
                 SwingGuiPresetChooser.showLoadFailure(preset);
-                return createBuiltInAdapter(context);
+                return createBuiltInAdapter(context, standalone);
             }
         } catch (IOException error) {
             System.err.println("Unable to read GUI preset settings: " + error.getMessage());
             SwingGuiPresetChooser.showStorageFailure();
-            return createBuiltInAdapter(context);
+            return createBuiltInAdapter(context, standalone);
         }
     }
 
-    /**
-     * Resolve an optional server preset before any external GUI classes load.
-     *
-     * <p>A remembered local Swing or local-preset selection wins in recommended
-     * mode. A remembered server preset is refreshed when its originating server
-     * remains configured. An unavailable or incompatible server preset falls
-     * back to Swing without remembering that fallback as a user preference.</p>
-     */
-    static GuiPresetSelection resolveServerPresetSelection(AgentConfig config, GuiPresetStore presetStore,
-                                                            GuiPresetSelection selection,
-                                                            LauncherJavaFxRuntime launcherRuntime)
-            throws IOException {
-        ServerGuiMode mode = config.getServerGuiMode();
-        if (mode == ServerGuiMode.DISABLED) {
-            return selection;
-        }
-
-        List<String> servers = parseServerList(config.getServer());
-        ServerGuiPresetTrust trust = presetStore.readServerTrust();
-        boolean selectedServerPreset = presetStore.isServerPresetSelection(selection, trust);
-        if (selectedServerPreset && trust != null && !servers.contains(trust.getServerUrl())) {
-            // A cached server archive is never carried over to a different configured server.
-            return GuiPresetSelection.swing(false);
-        }
-        if (selectedServerPreset && trust == null) {
-            // Migrate old key-bound records by requiring a fresh server approval.
-            selection = null;
-        }
-        if (mode == ServerGuiMode.RECOMMENDED && selection != null
-                && !selectedServerPreset) {
-            return selection;
-        }
-
-        ServerGuiPresetManager.Resolution resolution = new ServerGuiPresetManager().resolve(
-                servers, presetStore, launcherRuntime);
+    /** Starts one approved publication, trying its complete archive when its shared helper fails. */
+    private static GuiAdapter createServerPresetAdapter(ServerGuiPresetManager.Resolution resolution,
+                                                        GuiPresetStore presetStore, GuiAdapterContext context,
+                                                        LauncherJavaFxRuntime launcherRuntime, boolean standalone) {
         ServerGuiPresetManager.InstalledPreset installed = resolution.getInstalled();
-        if (installed == null) {
-            return mode == ServerGuiMode.REQUIRED || selectedServerPreset || resolution.hasOffer()
-                    ? GuiPresetSelection.swing(false) : selection;
-        }
-
-        boolean trusted = trust != null
-                && trust.matches(installed.getOffer(), installed.getServerUrl());
-        if (!trusted) {
-            if (!SwingGuiPresetChooser.confirmServerPreset(installed.getOffer(),
-                    installed.getServerUrl())) {
-                return mode == ServerGuiMode.REQUIRED || selection == null
-                        ? GuiPresetSelection.swing(false) : selection;
-            }
-        }
-        // Approval is for URL + preset id. Update the cached filename separately
-        // when migrating a legacy selection or changing JVM platform.
+        boolean remember = true;
         try {
             presetStore.saveServerTrust(installed.toTrustRecord());
         } catch (IOException error) {
             System.err.println("Unable to save server GUI trust: " + error.getMessage());
-            return GuiPresetSelection.preset(installed.getPreset(), false);
+            remember = false;
         }
-        return GuiPresetSelection.preset(installed.getPreset(), true);
+        GuiPreset preset = installed.getPreset();
+        try {
+            GuiAdapter adapter = createPresetAdapter(preset, context, launcherRuntime);
+            persistSelection(presetStore, GuiPresetSelection.preset(preset, remember));
+            return adapter;
+        } catch (IOException | RuntimeException | LinkageError error) {
+            System.err.println("[GUI preset] Could not start " + preset.getSelectionLabel() + ": " + error.getMessage());
+        }
+
+        ServerGuiPresetManager.InstalledPreset complete = resolution.installCompleteFallback();
+        if (complete != null) {
+            preset = complete.getPreset();
+            try {
+                GuiAdapter adapter = createPresetAdapter(preset, context, null);
+                persistSelection(presetStore, GuiPresetSelection.preset(preset, remember));
+                return adapter;
+            } catch (IOException | RuntimeException | LinkageError error) {
+                System.err.println("[GUI preset] Could not start complete preset: " + error.getMessage());
+            }
+        }
+        clearSelection(presetStore);
+        SwingGuiPresetChooser.showLoadFailure(preset);
+        return createBuiltInAdapter(context, standalone);
     }
 
-    static GuiAdapter createPresetAdapter(GuiPreset preset, GuiAdapterContext context,
+    private static GuiAdapter createPresetAdapter(GuiPreset preset, GuiAdapterContext context,
                                           LauncherJavaFxRuntime launcherRuntime)
             throws IOException {
         if (!preset.isCompatible()) throw new IOException("Incompatible GUI preset platform or Java version");
@@ -186,7 +184,12 @@ public final class AgentBootstrap {
             JavaHelperGuiPresetFactory factory = loader.loadJavaHelper(preset);
             JavaHelperLaunchSpec launchSpec = Objects.requireNonNull(factory.create(context),
                     "JavaHelperGuiPresetFactory returned null launch specification");
-            return new JavaHelperGuiAdapter(preset, context, launchSpec, launcherRuntime);
+            LauncherJavaFxRuntime activeRuntime = preset.getMinimumHostJavaFxVersion() == null ? null : launcherRuntime;
+            GuiAdapter adapter = new JavaHelperGuiAdapter(preset, context, launchSpec, activeRuntime);
+            if (activeRuntime != null) {
+                System.err.println("[UpdateAgent] Using launcher JavaFX for " + preset.getSelectionLabel());
+            }
+            return adapter;
         }
         GuiAdapterFactory factory = loader.load(preset);
         return Objects.requireNonNull(factory.create(context),
@@ -209,8 +212,8 @@ public final class AgentBootstrap {
         }
     }
 
-    private static GuiAdapter createBuiltInAdapter(GuiAdapterContext context) {
-        return new SwingGuiAdapterFactory().create(context);
+    private static GuiAdapter createBuiltInAdapter(GuiAdapterContext context, boolean standalone) {
+        return new SwingGuiAdapter(context.getGameDirectory(), context.isDebug(), standalone);
     }
 
     private static void persistSelection(GuiPresetStore presetStore,

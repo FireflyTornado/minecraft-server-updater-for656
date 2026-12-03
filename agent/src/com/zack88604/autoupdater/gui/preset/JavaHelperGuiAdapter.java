@@ -84,8 +84,13 @@ public final class JavaHelperGuiAdapter implements GuiAdapter {
                 StandardCharsets.UTF_8), true);
         startProtocolReader();
         startErrorReader();
-        send(JavaHelperProtocol.encodeInit(context));
-        awaitReady(preset);
+        try {
+            send(JavaHelperProtocol.encodeInit(context));
+            awaitReady(preset);
+        } catch (IOException | RuntimeException error) {
+            stopProcess();
+            throw error;
+        }
     }
 
     @Override
@@ -134,17 +139,14 @@ public final class JavaHelperGuiAdapter implements GuiAdapter {
     private void awaitReady(GuiPreset preset) throws IOException {
         try {
             if (!ready.await(STARTUP_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                stopProcess();
                 throw new IOException("Timed out while starting Java helper preset "
                         + preset.getSelectionLabel());
             }
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
-            stopProcess();
             throw new IOException("Interrupted while starting Java helper preset", exception);
         }
         if (!readyReceived) {
-            stopProcess();
             throw startupFailure == null
                     ? new IOException("Java helper preset exited before becoming ready")
                     : startupFailure;

@@ -1,5 +1,6 @@
 """GUI preset publication and validation, shared by the v2 and v3 routes."""
 import hashlib
+import logging
 from pathlib import Path
 import re
 import zipfile
@@ -195,17 +196,15 @@ def _check_published_archive(offer, directory, platform=None):
 
 
 def public_descriptor(record, directory):
-    """Verify the entire publication before returning either API projection."""
+    """Validate complete variants and include the optional shared archive when it is intact."""
     # Published variants contain records, whereas administrator variants contain filenames.
     source = dict(record)
+    shared = source.pop('shared_runtime', None)
     if 'variants' in record:
         if not isinstance(record['variants'], dict):
             raise ValueError('invalid published GUI preset variants')
         source['variants'] = {key: value.get('file') if isinstance(value, dict) else None
                               for key, value in record['variants'].items()}
-    if 'shared_runtime' in record:
-        shared = record['shared_runtime']
-        source['shared_runtime'] = shared.get('file') if isinstance(shared, dict) else None
     preset_id, version, filename = validate_source(source)
     result = {'id': preset_id, 'version': version}
     if filename is not None:
@@ -214,11 +213,15 @@ def public_descriptor(record, directory):
         result['variants'] = {platform: _check_published_archive(offer, directory, platform)
                               for platform, offer in record['variants'].items()}
     if 'shared_runtime' in record:
-        result['shared_runtime'] = _check_published_archive(shared, directory)
-        minimum = shared.get('minimum_java_version')
-        javafx = shared.get('minimum_javafx_version')
-        if (type(minimum) is not int or not 8 <= minimum <= 99
-                or not isinstance(javafx, str) or not JAVAFX_VERSION.fullmatch(javafx)):
-            raise ValueError('invalid published shared JavaFX runtime requirements')
-        result['shared_runtime'].update(minimum_java_version=minimum, minimum_javafx_version=javafx)
+        try:
+            validate_source(dict(source, shared_runtime=shared.get('file') if isinstance(shared, dict) else None))
+            offer = _check_published_archive(shared, directory)
+            minimum = shared.get('minimum_java_version')
+            javafx = shared.get('minimum_javafx_version')
+            if (type(minimum) is not int or not 8 <= minimum <= 99
+                    or not isinstance(javafx, str) or not JAVAFX_VERSION.fullmatch(javafx)):
+                raise ValueError('invalid published shared JavaFX runtime requirements')
+            result['shared_runtime'] = dict(offer, minimum_java_version=minimum, minimum_javafx_version=javafx)
+        except (OSError, ValueError) as error:
+            logging.getLogger(__name__).warning('Omitting unavailable shared GUI preset: %s', error)
     return result

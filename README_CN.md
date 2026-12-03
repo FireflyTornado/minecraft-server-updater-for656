@@ -350,8 +350,8 @@ server-gui=recommended
 
 `disabled`（默认）不查询服务端预设；`recommended` 尊重已记住的本地选择，并刷新已选中的
 服务器预设；`required` 优先使用服务器预设。显式配置的 `gui-adapter` 始终优先。
-首次加载每个 `服务器 URL + 预设 id` 身份都需要用户批准，版本或平台变化不改变该身份。
-没有兼容包、下载校验失败或 helper 启动失败时回退 Swing，自动回退不保存为用户的默认偏好。
+首次使用每个 `服务器 URL + 预设 id` 身份都需要用户批准，版本或平台变化不改变该身份。
+没有可用的兼容归档，或所有可用归档的校验或 helper 启动均失败时，回退 Swing。自动回退不保存为用户的默认偏好。
 
 | 客户端 / 服务端能力 | 行为 |
 |--------------------|------|
@@ -363,7 +363,9 @@ server-gui=recommended
 客户端统一使用 `.mc-update/gui-presets/server-<id>.jar`，版本或 JVM 平台变化时在同一路径
 校验并原子替换预设。运行时缓存规则见 [GUI API：运行时清单](GUI_ADAPTER_API_CN.md#72-运行时清单)。
 
-提供完整平台变体时，可在同一个 `generation.gui_preset` 中加上 `shared_runtime`，值为通用轻量包文件名，例如 `fireflytornado-javafx-preset-1.2.4-shared-runtime.jar`。两种归档共用 `id` 和 `version`。BF656 提供兼容的 JavaFX 时通过原 v3 接口下载轻量包，并把它保存在 `.mc-update/gui-presets/shared-runtime/server-<id>.jar`。旧 Agent 继续使用 `variants` 发布的完整包。
+提供完整平台变体时，可在同一个 `generation.gui_preset` 中加上 `shared_runtime`，值为通用轻量包文件名，例如 `fireflytornado-javafx-preset-1.2.4-shared-runtime.jar`。两种归档共用 `id` 和 `version`。BF656 提供兼容的 JavaFX 时，按原策略优先使用轻量包，缓存位置为 `.mc-update/gui-presets/shared-runtime/server-<id>.jar`。当轻量包不兼容、校验失败或 helper 启动失败时，尝试同一发布的完整平台包。发布后轻量归档丢失或损坏时，接口仍提供正常的完整变体。每种归档各保留一个缓存，同一哈希可连续使用。旧 Agent 使用 `variants` 中的完整包。
+
+BF656 沿用原界面选择器。未安装或选用 preset 时使用 Swing。也可把兼容的普通或轻量 JAR 放入 `.mc-update/gui-presets/`，再通过选择器启用。
 
 #### 版本发布与 CDN
 
