@@ -1,5 +1,6 @@
 package com.zack88604.autoupdater.bootstrap;
 
+import com.zack88604.autoupdater.application.StandaloneLaunchProtocol;
 import com.zack88604.autoupdater.application.UpdateController;
 import com.zack88604.autoupdater.application.UpdateService;
 import com.zack88604.autoupdater.config.AgentConfig;
@@ -65,10 +66,9 @@ public final class StandaloneUpdater {
                     servers, config.getManifestPublicKey(), config.getManifestKeyId(), config.getDownloadSettings());
             CompletableFuture<UpdateController.Outcome> outcome = new CompletableFuture<>();
             GuiAdapter gui = AgentBootstrap.createGuiAdapter(config);
-            new UpdateController(service, gui, outcome::complete).start(() -> {
-                System.out.println("BF656_UPDATER_READY");
-                System.out.flush();
-            });
+            new UpdateController(service, gui, outcome::complete).start(
+                    () -> StandaloneLaunchProtocol.report(StandaloneLaunchProtocol.READY),
+                    StandaloneLaunchProtocol.isManaged() ? StandaloneLaunchProtocol::awaitStart : null);
             return outcome.join();
         }
     }

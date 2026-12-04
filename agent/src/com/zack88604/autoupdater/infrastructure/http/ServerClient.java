@@ -2,14 +2,13 @@ package com.zack88604.autoupdater.infrastructure.http;
 
 import com.zack88604.autoupdater.config.DownloadSettings;
 import com.zack88604.autoupdater.infrastructure.json.JsonParser;
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -29,6 +28,10 @@ import java.util.regex.Pattern;
  * HTTP client with bounded retries, validated byte-range recovery, and download feedback.
  */
 public final class ServerClient {
+
+    /** Max UTF-8 byte length of a signed manifest envelope. */
+    public static final int MAX_MANIFEST_BYTES = 24 * 1024 * 1024;
+    private static final int MAX_PUBLIC_KEY_BYTES = 64 * 1024;
 
     public enum DownloadState { RECEIVING, WAITING, RETRYING, RESUMING, RESTARTING, VERIFYING }
     public enum FailureReason { TIMEOUT, NETWORK, HTTP, INTEGRITY, LOCAL_IO }
@@ -149,6 +152,7 @@ public final class ServerClient {
 
     /** Fetch a UTF-8 response, failing over through each configured server. */
     public String getWithFallback(String path) throws IOException {
+        int maxBytes = "/api/v3/manifest-public-key".equals(path) ? MAX_PUBLIC_KEY_BYTES : MAX_MANIFEST_BYTES;
         IOException lastException = null;
         String[] maintenanceMessages = new String[serverUrls.size()];
         int maintenanceCount = 0;
@@ -161,7 +165,7 @@ public final class ServerClient {
                 if (index != currentServerIndex) {
                     listener.onLog("Trying server: " + server);
                 }
-                String response = get(server + path);
+                String response = get(server + path, maxBytes);
                 switchServerIfNeeded(index);
                 return response;
             } catch (ServerMaintenanceException e) {
@@ -293,7 +297,7 @@ public final class ServerClient {
         listener.onServerChanged(serverUrls, server);
     }
 
-    private String get(String url) throws IOException {
+    private String get(String url, int maxBytes) throws IOException {
         listener.checkpoint();
         HttpURLConnection connection =
                 (HttpURLConnection) URI.create(url).toURL().openConnection();
@@ -316,15 +320,24 @@ public final class ServerClient {
                 }
                 throw new HttpStatusException(status);
             }
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
-                StringBuilder response = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null) {
+            if (connection.getContentLengthLong() > maxBytes) {
+                throw new IOException("Response exceeds " + maxBytes + " bytes: " + url);
+            }
+            try (InputStream input = connection.getInputStream()) {
+                ByteArrayOutputStream response = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                while (true) {
                     listener.checkpoint();
-                    response.append(line);
+                    int remaining = maxBytes - response.size();
+                    int count = input.read(buffer, 0, Math.min(buffer.length, remaining + 1));
+                    if (count < 0) {
+                        return response.toString(StandardCharsets.UTF_8);
+                    }
+                    if (count > remaining) {
+                        throw new IOException("Response exceeds " + maxBytes + " bytes: " + url);
+                    }
+                    response.write(buffer, 0, count);
                 }
-                return response.toString();
             }
         } finally {
             connection.disconnect();

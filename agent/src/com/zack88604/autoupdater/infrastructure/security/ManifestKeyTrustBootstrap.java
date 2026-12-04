@@ -3,8 +3,10 @@ package com.zack88604.autoupdater.infrastructure.security;
 import com.zack88604.autoupdater.infrastructure.http.ServerClient;
 import com.zack88604.autoupdater.infrastructure.json.JsonParser;
 
+import javax.swing.JDialog;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import java.awt.GraphicsEnvironment;
 import java.io.File;
 import java.io.FileInputStream;
@@ -17,7 +19,9 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.Properties;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /** Performs one explicit, user-approved first trust of a server Ed25519 key. */
 public final class ManifestKeyTrustBootstrap {
@@ -29,6 +33,15 @@ public final class ManifestKeyTrustBootstrap {
     public static ManifestSignatureVerifier resolve(File gameDirectory, ServerClient serverClient,
                                                     String configuredKey, String configuredKeyId,
                                                     boolean migrateLegacyConfiguration)
+            throws IOException {
+        return resolve(gameDirectory, serverClient, configuredKey, configuredKeyId,
+                migrateLegacyConfiguration, () -> false);
+    }
+
+    /** Lets a launcher cancel first-use trust without leaving a confirmation dialog open. */
+    public static ManifestSignatureVerifier resolve(File gameDirectory, ServerClient serverClient,
+                                                    String configuredKey, String configuredKeyId,
+                                                    boolean migrateLegacyConfiguration, BooleanSupplier cancelled)
             throws IOException {
         ManifestSignatureVerifier localVerifier = resolveOfflineOrNull(gameDirectory, configuredKey,
                 configuredKeyId, migrateLegacyConfiguration);
@@ -43,7 +56,11 @@ public final class ManifestKeyTrustBootstrap {
             throw new IOException("Update server returned an invalid Ed25519 public-key descriptor");
         }
         String fingerprint = fingerprint(publicKey);
-        if (!confirm(serverClient.getCurrentServer(), keyId, fingerprint)) {
+        boolean accepted = confirm(serverClient.getCurrentServer(), keyId, fingerprint, cancelled);
+        if (cancelled.getAsBoolean()) {
+            throw new CancellationException();
+        }
+        if (!accepted) {
             throw new IOException("The server Ed25519 public key was not accepted; Minecraft will not start");
         }
         saveTrust(gameDirectory, publicKey, keyId);
@@ -110,7 +127,7 @@ public final class ManifestKeyTrustBootstrap {
         }
     }
 
-    private static boolean confirm(String server, String keyId, String fingerprint)
+    private static boolean confirm(String server, String keyId, String fingerprint, BooleanSupplier cancelled)
             throws IOException {
         if (GraphicsEnvironment.isHeadless()) {
             throw new IOException("Cannot confirm a first-use public key in a headless environment");
@@ -121,11 +138,25 @@ public final class ManifestKeyTrustBootstrap {
                 + "Ed25519 SHA-256 fingerprint:\n" + fingerprint + "\n\n"
                 + "Verify this fingerprint with the server administrator before accepting.\n"
                 + "Accept this key and continue updating?";
-        AtomicReference<Integer> result = new AtomicReference<Integer>();
-        Runnable prompt = new Runnable() {
-            @Override public void run() {
-                result.set(JOptionPane.showConfirmDialog(null, message, "Trust update server key",
-                        JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE));
+        AtomicReference<Object> result = new AtomicReference<>();
+        Runnable prompt = () -> {
+            if (cancelled.getAsBoolean()) {
+                return;
+            }
+            JOptionPane options = new JOptionPane(message, JOptionPane.WARNING_MESSAGE, JOptionPane.YES_NO_OPTION);
+            JDialog dialog = options.createDialog(null, "Trust update server key");
+            Timer checkCancellation = new Timer(100, event -> {
+                if (cancelled.getAsBoolean()) {
+                    dialog.dispose();
+                }
+            });
+            try {
+                checkCancellation.start();
+                dialog.setVisible(true);
+                result.set(options.getValue());
+            } finally {
+                checkCancellation.stop();
+                dialog.dispose();
             }
         };
         try {

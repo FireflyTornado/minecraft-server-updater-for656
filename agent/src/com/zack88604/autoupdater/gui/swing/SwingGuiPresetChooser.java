@@ -1,5 +1,6 @@
 package com.zack88604.autoupdater.gui.swing;
 
+import com.zack88604.autoupdater.application.StandaloneLaunchProtocol;
 import com.zack88604.autoupdater.gui.preset.GuiPreset;
 import com.zack88604.autoupdater.gui.preset.GuiPresetSelection;
 import com.zack88604.autoupdater.gui.preset.ServerGuiPresetOffer;
@@ -211,7 +212,7 @@ public final class SwingGuiPresetChooser {
     private static <T> T onEventThread(Callable<T> action, T fallback) {
         if (SwingUtilities.isEventDispatchThread()) {
             try {
-                return action.call();
+                return withPlayerPrompt(action);
             } catch (Exception ignored) {
                 return fallback;
             }
@@ -223,7 +224,7 @@ public final class SwingGuiPresetChooser {
                 @Override
                 public void run() {
                     try {
-                        result.value = action.call();
+                        result.value = withPlayerPrompt(action);
                     } catch (Exception ignored) {
                         // Use the safe fallback value.
                     }
@@ -235,6 +236,18 @@ public final class SwingGuiPresetChooser {
             // Use the safe fallback value.
         }
         return result.value;
+    }
+
+    private static <T> T withPlayerPrompt(Callable<T> action) throws Exception {
+        if (!StandaloneLaunchProtocol.isManaged()) {
+            return action.call();
+        }
+        StandaloneLaunchProtocol.report(StandaloneLaunchProtocol.WAITING_FOR_PLAYER);
+        try {
+            return action.call();
+        } finally {
+            StandaloneLaunchProtocol.report(StandaloneLaunchProtocol.PLAYER_RESPONDED);
+        }
     }
 
     private static final class Result<T> {

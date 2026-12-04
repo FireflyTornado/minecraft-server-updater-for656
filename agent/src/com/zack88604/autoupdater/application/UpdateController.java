@@ -11,6 +11,7 @@ import com.zack88604.autoupdater.gui.api.UpdateViewActions;
 import java.io.IOException;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -45,6 +46,7 @@ public final class UpdateController implements UpdateViewActions {
     private volatile ClosePolicy closePolicy = ClosePolicy.CONFIRM;
     private boolean started;
     private boolean confirmationPaused;
+    private boolean awaitingHost;
     private boolean closeRequested;
     private boolean retryRequested;
 
@@ -85,12 +87,20 @@ public final class UpdateController implements UpdateViewActions {
     }
 
     /** Notify a standalone host after opening the view and before starting synchronization. */
-    public synchronized void start(Runnable onReady) {
+    public void start(Runnable onReady) {
+        start(onReady, null);
+    }
+
+    /** Wait on the worker for host permission, if a permission supplier was provided. */
+    public synchronized void start(Runnable onReady, BooleanSupplier awaitStart) {
         Objects.requireNonNull(onReady, "onReady");
         if (started) {
             throw new IllegalStateException("Update controller has already started");
         }
         started = true;
+        synchronized (closeLock) {
+            awaitingHost = awaitStart != null;
+        }
         guiAdapter.dispatcher().dispatch(() -> {
             try {
                 UpdateView created = guiAdapter.create(this);
@@ -98,7 +108,7 @@ public final class UpdateController implements UpdateViewActions {
                 created.open();
                 created.render(snapshot());
                 onReady.run();
-                startWorker();
+                startWorker(awaitStart);
             } catch (RuntimeException | Error error) {
                 if (!standalone) {
                     throw error;
@@ -120,7 +130,7 @@ public final class UpdateController implements UpdateViewActions {
     @Override
     public void beginCloseConfirmation() {
         synchronized (closeLock) {
-            if (closePolicy == ClosePolicy.CONFIRM && !closeRequested && !retryRequested
+            if (!awaitingHost && closePolicy == ClosePolicy.CONFIRM && !closeRequested && !retryRequested
                     && !confirmationPaused && executionControl.tryPause()) {
                 confirmationPaused = true;
             }
@@ -211,6 +221,12 @@ public final class UpdateController implements UpdateViewActions {
 
     private void handleWindowClose(boolean viewAlreadyClosed) {
         synchronized (closeLock) {
+            if (awaitingHost) {
+                if (markCloseRequested(false)) {
+                    finish(Outcome.CANCELLED, viewAlreadyClosed);
+                }
+                return;
+            }
             ClosePolicy currentClosePolicy = closePolicy;
             if (currentClosePolicy == ClosePolicy.EXIT_FAILURE || currentClosePolicy == ClosePolicy.SKIP_OR_EXIT) {
                 if (markCloseRequested(false)) {
@@ -298,10 +314,31 @@ public final class UpdateController implements UpdateViewActions {
     }
 
     private void startWorker() {
+        startWorker(null);
+    }
+
+    private boolean awaitHostPermission(BooleanSupplier awaitStart) {
+        boolean granted = awaitStart.getAsBoolean();
+        synchronized (closeLock) {
+            if (!granted || closeRequested) {
+                if (markCloseRequested(false)) {
+                    finish(Outcome.CANCELLED, false);
+                }
+                return false;
+            }
+            awaitingHost = false;
+            return true;
+        }
+    }
+
+    private void startWorker(BooleanSupplier awaitStart) {
         final CountDownLatch finished = workerFinished;
         final UpdateExecutionControl control = executionControl;
         Thread worker = new Thread(() -> {
             try {
+                if (awaitStart != null && !awaitHostPermission(awaitStart)) {
+                    return;
+                }
                 UpdateResult result = service.run(this::onUpdateEvent, control);
                 onUpdateEvent(new UpdateEvent.Completed(result));
             } catch (UpdateExecutionControl.CancelledException ignored) {
